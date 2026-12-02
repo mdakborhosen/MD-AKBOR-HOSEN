@@ -4973,22 +4973,24 @@ export default function App() {
   const matchRef = useRef(match);
   matchRef.current = match;
 
-  const setMatch = useCallback((updater: (prev: MatchState) => MatchState) => {
+  const setMatch = useCallback((updater: React.SetStateAction<MatchState>) => {
+    const applyUpdate = (m: MatchState): MatchState =>
+      typeof updater === 'function' ? (updater as (prev: MatchState) => MatchState)(m) : updater;
     const activeId = currentMatchIdRef.current;
     setMatches(prev => {
       const idx = prev.findIndex(m => m.id === activeId);
       if (idx >= 0) {
-        const nextList = prev.map((m, i) => (i === idx ? updater(m) : m));
+        const nextList = prev.map((m, i) => (i === idx ? applyUpdate(m) : m));
         matchesRef.current = nextList;
         return nextList;
       }
       if (prev.length > 0) {
-        const nextList = prev.map((m, i) => (i === 0 ? updater(m) : m));
+        const nextList = prev.map((m, i) => (i === 0 ? applyUpdate(m) : m));
         matchesRef.current = nextList;
         return nextList;
       }
       const baseMatch = matchRef.current || createNewMatch("Match 1");
-      const updated = updater(baseMatch);
+      const updated = applyUpdate(baseMatch);
       currentMatchIdRef.current = updated.id;
       setCurrentMatchId(updated.id);
       matchRef.current = updated;
@@ -10341,8 +10343,8 @@ export default function App() {
 
       let nextBattingStats = prev.battingStats && prev.battingStats.length > 0 ? [...prev.battingStats] : [];
       let nextStrikeIdx = prev.onStrikeIdx ?? 0;
-      let nextActive1 = prev.activeBatsman1Idx ?? 0;
-      let nextActive2 = prev.activeBatsman2Idx ?? 1;
+      let nextActive1: number | null = prev.activeBatsman1Idx ?? 0;
+      let nextActive2: number | null = prev.activeBatsman2Idx ?? 1;
 
       // Ensure battingStats are initialized even if player list is empty so active batters can auto-swap
       const currentList = prev.battingTeam === prev.team1 ? (prev.playerList1 || []) : (prev.playerList2 || []);
@@ -22031,7 +22033,8 @@ export default function App() {
                             key={idx}
                             type="button"
                             onClick={() => {
-                              window.open(`https://www.google.com/search?q=${encodeURIComponent(item.query)}`, '_blank', 'noopener,noreferrer');
+                              setIsGoogleSearchModalOpen(false);
+                              handleOpenInAppGoogleSearchTab(undefined, item.query);
                             }}
                             className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-850 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/40 hover:border-emerald-300 dark:hover:border-emerald-700 transition-all text-left flex items-center justify-between group cursor-pointer shadow-2xs"
                           >

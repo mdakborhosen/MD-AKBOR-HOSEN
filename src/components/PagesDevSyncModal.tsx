@@ -77,10 +77,6 @@ export const PagesDevSyncModal: React.FC<PagesDevSyncModalProps> = ({
     }
   };
 
-  const handleOpenSyncUrl = () => {
-    window.open(syncUrl, '_blank');
-  };
-
   const handlePasteFromClipboard = async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -217,13 +213,15 @@ export const PagesDevSyncModal: React.FC<PagesDevSyncModalProps> = ({
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1">
-            <button
-              onClick={handleOpenSyncUrl}
+            <a
+              href={syncUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               className="flex items-center justify-center gap-2 px-3 py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-medium text-xs sm:text-sm rounded-xl transition shadow-lg shadow-cyan-900/30"
             >
               <ExternalLink size={15} />
               <span>{lang === 'bn' ? 'Pages.dev এ সরাসরি খুলুন' : 'Open in Pages.dev'}</span>
-            </button>
+            </a>
 
             <button
               onClick={handleCopyLink}

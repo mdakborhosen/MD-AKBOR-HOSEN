@@ -663,7 +663,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                           {lang === 'bn' ? 'রান' : 'Runs'} ({tm.condition === 'lessOrEqual' ? '≤' : '≥'})
                         </span>
                         <button
-                          onClick={() => onQuickDeleteMilestone(tm.id)}
+                          onClick={() => { if (tm.id) onQuickDeleteMilestone(tm.id); }}
                           className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-300"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

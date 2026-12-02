@@ -1,7 +1,8 @@
 import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 if (typeof window !== 'undefined') {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 }
 
 export async function convertPdfToImageAndText(file: File) {
@@ -20,8 +21,7 @@ export async function convertPdfToImageAndText(file: File) {
     canvas.height = viewport.height;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      // @ts-ignore - pdfjs typing variance
-      await page.render({ canvasContext: ctx, viewport }).promise;
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
       canvases.push(canvas);
     }
 

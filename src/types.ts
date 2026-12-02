@@ -17,7 +17,7 @@ export type BallEvent = {
   balls: number;
   bulkWickets?: number;
   bulkBalls?: number;
-  strikerIdx?: number;
+  strikerIdx?: number | null;
   active1Idx?: number | null;
   active2Idx?: number | null;
   onStrikeIdx?: number;

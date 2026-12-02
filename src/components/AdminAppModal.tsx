@@ -80,6 +80,7 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
   const [adminSeries, setAdminSeries] = useState<AdminSeriesItem[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
+  const [pendingConfirmKey, setPendingConfirmKey] = useState<string | null>(null);
 
   // Form states for adding default match
   const [sport, setSport] = useState<'cricket' | 'football'>('cricket');
@@ -223,9 +224,13 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
 
   // Delete default match (Only Admin can delete!)
   const handleDeleteDefaultMatch = async (matchId: string, matchTitle: string) => {
-    if (!window.confirm(lang === 'bn' ? `আপনি কি নিশ্চিতভাবে "${matchTitle}" ডিফল্ট ম্যাচটি বাদ দিতে চান?` : `Are you sure you want to remove default match "${matchTitle}"?`)) {
+    const key = `match:${matchId}`;
+    if (pendingConfirmKey !== key) {
+      setPendingConfirmKey(key);
+      toast.info(lang === 'bn' ? `"${matchTitle}" বাদ দিতে আবার ক্লিক করুন` : `Click again to confirm removing "${matchTitle}"`);
       return;
     }
+    setPendingConfirmKey(null);
 
     try {
       const res = await fetch(`/api/admin/default-matches/${matchId}`, {
@@ -297,9 +302,13 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
 
   // Delete default series
   const handleDeleteDefaultSeries = async (seriesId: string, name: string) => {
-    if (!window.confirm(lang === 'bn' ? `আপনি কি "${name}" সিরিজটি বাদ দিতে চান?` : `Remove series "${name}"?`)) {
+    const key = `series:${seriesId}`;
+    if (pendingConfirmKey !== key) {
+      setPendingConfirmKey(key);
+      toast.info(lang === 'bn' ? `"${name}" সিরিজ বাদ দিতে আবার ক্লিক করুন` : `Click again to confirm removing "${name}"`);
       return;
     }
+    setPendingConfirmKey(null);
 
     try {
       const res = await fetch(`/api/admin/default-series/${seriesId}`, {
@@ -350,9 +359,13 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
 
   // Restore seed defaults
   const handleRestoreSeeds = async () => {
-    if (!window.confirm(lang === 'bn' ? 'সকল অফিসিয়াল ডিফল্ট ম্যাচ ও সিরিজ পুনরায় সেট করবেন?' : 'Restore all official default matches and series?')) {
+    const key = 'restore:seeds';
+    if (pendingConfirmKey !== key) {
+      setPendingConfirmKey(key);
+      toast.info(lang === 'bn' ? 'ডিফল্ট ম্যাচ ও সিরিজ রিস্টোর করতে আবার ক্লিক করুন' : 'Click again to confirm restoring default matches & series');
       return;
     }
+    setPendingConfirmKey(null);
     setIsLoading(true);
     try {
       const res = await fetch('/api/admin/seed-defaults', { method: 'POST' });
@@ -857,11 +870,20 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteDefaultMatch(m.id, m.name || `${m.team1} vs ${m.team2}`)}
-                                className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10px] font-bold flex items-center gap-1 border border-rose-500/30 cursor-pointer transition-colors"
+                                className={cn(
+                                  "px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border cursor-pointer transition-colors",
+                                  pendingConfirmKey === `match:${m.id}`
+                                    ? "bg-rose-600 text-white border-rose-400 animate-pulse"
+                                    : "bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border-rose-500/30"
+                                )}
                                 title={lang === 'bn' ? 'অ্যাডমিন হিসেবে ডিফল্ট ম্যাচটি বাদ দিন' : 'Remove Default Match'}
                               >
                                 <Trash2 size={11} />
-                                <span>{lang === 'bn' ? 'বাদ দিন' : 'Remove'}</span>
+                                <span>
+                                  {pendingConfirmKey === `match:${m.id}`
+                                    ? (lang === 'bn' ? 'নিশ্চিত করুন' : 'Confirm?')
+                                    : (lang === 'bn' ? 'বাদ দিন' : 'Remove')}
+                                </span>
                               </button>
                             </div>
                           </div>
@@ -1006,10 +1028,16 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDeleteDefaultSeries(s.id, s.name)}
-                                className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-[10px] font-bold border border-rose-500/30 cursor-pointer"
+                                className={cn(
+                                  "p-1.5 rounded-lg text-[10px] font-bold border cursor-pointer flex items-center gap-1",
+                                  pendingConfirmKey === `series:${s.id}`
+                                    ? "bg-rose-600 text-white border-rose-400 animate-pulse"
+                                    : "bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border-rose-500/30"
+                                )}
                                 title={lang === 'bn' ? 'সিরিজ বাদ দিন' : 'Remove Series'}
                               >
                                 <Trash2 size={11} />
+                                {pendingConfirmKey === `series:${s.id}` && <span>{lang === 'bn' ? 'নিশ্চিত?' : 'Confirm?'}</span>}
                               </button>
                             </div>
                           </div>
@@ -1124,10 +1152,19 @@ export const AdminAppModal: React.FC<AdminAppModalProps> = ({
                       <button
                         type="button"
                         onClick={handleRestoreSeeds}
-                        className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold border border-amber-500/30 cursor-pointer flex items-center gap-1.5"
+                        className={cn(
+                          "px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer flex items-center gap-1.5 transition-colors",
+                          pendingConfirmKey === 'restore:seeds'
+                            ? "bg-amber-500 text-slate-950 border-amber-300 animate-pulse"
+                            : "bg-slate-800 hover:bg-slate-700 text-amber-300 border-amber-500/30"
+                        )}
                       >
                         <RefreshCw size={13} />
-                        <span>{lang === 'bn' ? 'অফিসিয়াল ডিফল্ট ম্যাচ ও সিরিজ রিস্টোর করুন' : 'Restore Official Default Seeds'}</span>
+                        <span>
+                          {pendingConfirmKey === 'restore:seeds'
+                            ? (lang === 'bn' ? 'পুনরায় সেট নিশ্চিত করুন' : 'Click Again to Confirm Restore')
+                            : (lang === 'bn' ? 'অফিসিয়াল ডিফল্ট ম্যাচ ও সিরিজ রিস্টোর করুন' : 'Restore Official Default Seeds')}
+                        </span>
                       </button>
                     </div>
                   </div>

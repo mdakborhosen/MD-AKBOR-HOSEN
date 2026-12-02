@@ -3397,7 +3397,7 @@ async function parseLiveCricketUrlCore(
       for (const count of [3, 2, 1]) {
         if (prefixTokens.length >= count) {
           const candidate = prefixTokens.slice(-count).join("-");
-          const matched = matchCricketTeamToken(candidate, team1, team2);
+          const matched = matchCricketTeamToken(candidate, team1 || "", team2 || "");
           if (matched) {
             return matched;
           }
@@ -3407,11 +3407,11 @@ async function parseLiveCricketUrlCore(
     const suffix = srcText.slice(matchIdx + matchLen, matchIdx + matchLen + 32);
     const suffixClean = (suffix.split(/[|•;,\n]/)[0] || "").trim();
     const suffixTokens = suffixClean.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*/g) || [];
-    if (suffixTokens.length > 0 && !/^(?:vs|v|need|needs|won|opt|opted|target|crr|rrr|ov|overs)$/i.test(suffixTokens[0])) {
+    if (suffixTokens.length > 0 && !/^(?:vs|v|need|needs|won|opt|opted|target|crr|rrr|ov|overs)$/i.test(suffixTokens[0] || "")) {
       for (const count of [3, 2, 1]) {
         if (suffixTokens.length >= count) {
           const candidate = suffixTokens.slice(0, count).join("-");
-          const matched = matchCricketTeamToken(candidate, team1, team2);
+          const matched = matchCricketTeamToken(candidate, team1 || "", team2 || "");
           if (matched) return matched;
         }
       }
@@ -8185,11 +8185,11 @@ self.addEventListener('activate', () => self.clients.claim());
     if (fs.existsSync(indexPath)) {
       return res.sendFile(indexPath, (err) => {
         if (err && !res.headersSent) {
-          res.status(200).send(`<!DOCTYPE html><html><head><title>Remix Cricket Score Master</title><meta http-equiv="refresh" content="2"></head><body style="font-family:sans-serif;background:#090d16;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><h2>Loading Remix Cricket Score Master...</h2></body></html>`);
+          res.status(200).send(`<!DOCTYPE html><html><head><title>⚽🏏 .score</title><meta http-equiv="refresh" content="2"></head><body style="font-family:sans-serif;background:#090d16;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><h2>Loading ⚽🏏 .score...</h2></body></html>`);
         }
       });
     }
-    return res.status(200).send(`<!DOCTYPE html><html><head><title>Remix Cricket Score Master</title><meta http-equiv="refresh" content="2"></head><body style="font-family:sans-serif;background:#090d16;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><h2>Loading Remix Cricket Score Master...</h2></body></html>`);
+    return res.status(200).send(`<!DOCTYPE html><html><head><title>⚽🏏 .score</title><meta http-equiv="refresh" content="2"></head><body style="font-family:sans-serif;background:#090d16;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><h2>Loading ⚽🏏 .score...</h2></body></html>`);
   });
 
   // Global error handler to catch unexpected file-send or server errors

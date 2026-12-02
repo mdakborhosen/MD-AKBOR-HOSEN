@@ -143,6 +143,7 @@ import { Betjili365Tab, BetjiliFeedEvent } from './components/Betjili365Tab';
 import { PerformanceSummaryChart } from './components/PerformanceSummaryChart';
 import { WinProbabilityBar } from './components/WinProbabilityBar';
 import { PlayerProfileModal } from './components/PlayerProfileModal';
+import { CricketCelebrationOverlay, CelebrationState, detectCricketCelebration } from './components/CricketCelebrationOverlay';
 import { DlsCalculatorModal } from './components/DlsCalculatorModal';
 import { TournamentPointsModal } from './components/TournamentPointsModal';
 import { announceCricketBallEvent, requestMatchNotificationPermission } from './lib/voiceCommentary';
@@ -8092,7 +8093,8 @@ export default function App() {
           showHistory: false,
           showRecentBalls: false,
           showLiveStatus: false,
-          showAnimations: false,
+          showAnimations: parsed.animationsV2Enabled ? (parsed.showAnimations ?? true) : true,
+          animationsV2Enabled: true,
           showPlayerList: false,
           showTeamList: false,
           showByeLegBye: false,
@@ -8107,7 +8109,8 @@ export default function App() {
       showHistory: false,
       showRecentBalls: false,
       showLiveStatus: false,
-      showAnimations: false,
+      showAnimations: true,
+      animationsV2Enabled: true,
       showPlayerList: false,
       showTeamList: false,
       showByeLegBye: false,
@@ -8450,16 +8453,62 @@ export default function App() {
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [isWicketSubMenuOpen, setIsWicketSubMenuOpen] = useState(false);
   const [isRunOutRunsStep, setIsRunOutRunsStep] = useState(false);
-  const [celebration, setCelebration] = useState<{ 
-    type: 'four' | 'six' | 'wicket' | 'run' | 'dot' | 'extra' | 'over' | null, 
-    visible: boolean, 
-    showAnimation?: boolean,
-    wicketType?: string,
-    value?: number,
-    extraType?: string,
-    overData?: { runs: number, wickets: number, num: number },
-    totalScore?: string
-  }>({ type: null, visible: false, showAnimation: false });
+  const [celebration, setCelebration] = useState<CelebrationState>({
+    type: null,
+    visible: false,
+    showAnimation: false
+  });
+  const celebrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevCelebrationMatchRef = useRef<MatchState | null>(null);
+
+  const dismissCelebration = useCallback(() => {
+    if (celebrationTimerRef.current) {
+      clearTimeout(celebrationTimerRef.current);
+      celebrationTimerRef.current = null;
+    }
+    setCelebration({ type: null, visible: false, showAnimation: false });
+  }, []);
+
+  const triggerCelebration = useCallback((nextState: CelebrationState) => {
+    if (celebrationTimerRef.current) {
+      clearTimeout(celebrationTimerRef.current);
+      celebrationTimerRef.current = null;
+    }
+    setCelebration(nextState);
+    const isMajorMilestone =
+      nextState.type === 'hat_trick' ||
+      nextState.type === 'five_wickets' ||
+      nextState.type === 'ten_wickets' ||
+      nextState.type === 'milestone_runs';
+    const durationMs = isMajorMilestone ? 4200 : 2800;
+    celebrationTimerRef.current = setTimeout(() => {
+      setCelebration({ type: null, visible: false, showAnimation: false });
+      celebrationTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (celebrationTimerRef.current) {
+        clearTimeout(celebrationTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevMatch = prevCelebrationMatchRef.current;
+    prevCelebrationMatchRef.current = match;
+    if (!prevMatch) return;
+    if (prevMatch.id !== match.id) {
+      dismissCelebration();
+      return;
+    }
+    if (!displayConfigs.showAnimations) return;
+    const detected = detectCricketCelebration(prevMatch, match, lang);
+    if (detected) {
+      triggerCelebration(detected);
+    }
+  }, [match, displayConfigs.showAnimations, lang, triggerCelebration, dismissCelebration]);
 
   const [isEditingScore, setIsEditingScore] = useState(false);
   const [isEditingWickets, setIsEditingWickets] = useState(false);
@@ -10370,77 +10419,11 @@ export default function App() {
     const extraScore = (isWide || isNoBall) ? 1 : 0;
     const totalRuns = runsToAdd + extraScore;
     
-    // Preparation for overlay score info
     const nextScore = match.score + totalRuns;
     const nextWickets = match.wickets + (isWicket ? 1 : 0);
-    const nextBalls = match.balls + (isExtraBallValue ? 0 : 1);
-    
-    // RR Calculation
-    const nextTotalOvers = nextBalls / ballsPerOver;
-    const nextRR = nextTotalOvers > 0 ? (nextScore / nextTotalOvers).toFixed(2) : "0.00";
-    
-    // RRR Calculation (based on active milestone)
-    let nextRRR = "0.00";
-    const effectiveMilestone = activeTargetMilestone || match.targetMilestones?.[0];
-    if (effectiveMilestone) {
-      const remainingRuns = effectiveMilestone.runs - nextScore;
-      const remainingBalls = (effectiveMilestone.over * ballsPerOver) - nextBalls;
-      if (remainingBalls > 0 && remainingRuns > 0) {
-        nextRRR = ((remainingRuns / remainingBalls) * (match.format === '100' ? 1 : ballsPerOver)).toFixed(2);
-      } else if (remainingRuns <= 0) {
-        nextRRR = "0.00";
-      } else {
-        nextRRR = "∞";
-      }
-    }
 
-    const currentTarget = effectiveMilestone ? effectiveMilestone.runs : 0;
-    const nextOverStr = `${Math.floor(nextBalls / ballsPerOver)}.${nextBalls % ballsPerOver}`;
-    const scoreInfo = `|${currentTarget}|${nextScore}/${nextWickets}|${nextOverStr}|${nextRR}|${nextRRR}|`;
-    
-    // Celebration logic
-    if (displayConfigs.showAnimations) {
-      if (runs === 4) {
-        setCelebration({ type: 'four', visible: true, showAnimation: true, totalScore: scoreInfo });
-      } else if (runs === 6) {
-        setCelebration({ type: 'six', visible: true, showAnimation: true, totalScore: scoreInfo });
-      } else if (isWicket) {
-        const type = wicketTypeInput || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket);
-        setCelebration({ type: 'wicket', visible: true, showAnimation: true, wicketType: type, totalScore: scoreInfo });
-      } else if (isWide || isNoBall || isBye || isLegBye) {
-        setCelebration({ 
-          type: 'extra', 
-          visible: true, 
-          showAnimation: true, 
-          extraType: isWide ? t.wide : (isNoBall ? t.noBall : (isBye ? t.byes : t.legByes)), 
-          value: runs, 
-          totalScore: scoreInfo 
-        });
-      } else if (runs === 0) {
-        setCelebration({ type: 'dot', visible: true, showAnimation: true, totalScore: scoreInfo });
-      } else {
-        setCelebration({ type: 'run', visible: true, showAnimation: true, value: runs, totalScore: scoreInfo });
-      }
-      
-      // Hide full animation after 3 seconds, keep banner visible
-      setTimeout(() => {
-        setCelebration(prev => ({ ...prev, showAnimation: false }));
-      }, 3000);
-    } else {
-      // If animations off, show the summary banner immediately
-      setCelebration({ 
-        type: runs === 4 ? 'four' : runs === 6 ? 'six' : isWicket ? 'wicket' : (isWide || isNoBall || isBye || isLegBye) ? 'extra' : runs === 0 ? 'dot' : 'run', 
-        visible: true, 
-        showAnimation: false, 
-        totalScore: scoreInfo,
-        wicketType: isWicket ? (wicketTypeInput || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket)) : undefined,
-        extraType: isWide ? t.wide : (isNoBall ? t.noBall : (isBye ? t.byes : (isLegBye ? t.legByes : undefined))),
-        value: runs
-      });
-    }
-    
-    // Notice: We NO LONGER hide the banner (visible: false) after 6s.
-    // It will stay until the next setCelebration call on next ball input.
+    // Animations for Wicket, 4, 6, Hat Trick, 5 Wickets, 10 Wickets, and 50/100/150/200/250/300+ milestones
+    // are triggered cleanly via detectCricketCelebration when match state updates.
 
     if (voiceCommentaryEnabled || soundEffectsEnabled || notificationsEnabled) {
       announceCricketBallEvent({
@@ -10559,44 +10542,7 @@ export default function App() {
         nextStrikeIdx = nextStrikeIdx === 0 ? 1 : 0;
       }
 
-      // End of over logic - show full screen summary for 2.5 seconds
-      if (!isExtraBallValue && newBalls > 0 && newBalls % ballsPerOver === 0) {
-        const overNum = newBalls / ballsPerOver;
-        const currentOverStartBall = (overNum - 1) * ballsPerOver;
-        
-        // Calculate runs and wickets in this over (including extras at the boundary)
-        const overEvents = newHistory.filter(e => 
-          (e.totalBallsAtEvent > currentOverStartBall && e.totalBallsAtEvent <= newBalls) ||
-          (e.totalBallsAtEvent === currentOverStartBall && e.isExtra)
-        );
-        const runsInOver = overEvents.reduce((s, e) => s + e.runs, 0);
-        const wicketsInOver = overEvents.filter(e => e.isWicket).length;
-
-        // Delay show over summary after ball celebration finishes
-        setTimeout(() => {
-          if (displayConfigs.showAnimations || runsInOver === 0) {
-            setCelebration({
-              type: 'over',
-              visible: true,
-              showAnimation: displayConfigs.showAnimations,
-              overData: { runs: runsInOver, wickets: wicketsInOver, num: overNum },
-              totalScore: scoreInfo
-            });
-            
-            if (displayConfigs.showAnimations) {
-              const animDuration = 4000;
-              setTimeout(() => setCelebration(prev => ({ ...prev, showAnimation: false })), animDuration);
-              // Hide for 6s (during over celebration) then restore the persistent banner
-              setTimeout(() => setCelebration(prev => ({ ...prev, type: null, visible: true })), 6000);
-            } else {
-              // If only banner (maiden over usually), hide for 3s then restore
-              setTimeout(() => setCelebration(prev => ({ ...prev, type: null, visible: true })), 3000);
-            }
-          }
-        }, 3100);
-      }
-
-      // End of innings logic - show popup for 10 seconds when overs completed or all wickets fallen
+      // End of innings logic - show popup when overs completed or all wickets fallen
       const nextScoreAfterBall = prev.score + totalRuns;
       const nextWicketsAfterBall = prev.wickets + (isWicket ? 1 : 0);
       if ((!isExtraBallValue && newBalls === activeMaxOvers * ballsPerOver) || nextWicketsAfterBall >= (prev.maxWickets ?? 10)) {
@@ -11039,6 +10985,7 @@ export default function App() {
 
   const undoLast = (countParam: any = 1) => {
     if (match.history.length === 0) return;
+    dismissCelebration();
     
     // If countParam is an event (from onClick={undoLast}), default to 1
     const count = typeof countParam === 'number' ? countParam : 1;
@@ -11142,7 +11089,7 @@ export default function App() {
       targets: [],
       maxOversList: [],
     }));
-    setCelebration({ type: null, visible: false, showAnimation: false });
+    dismissCelebration();
     setTargetsInput("");
     setOversInput("");
     toast.info(t.resetSuccess);
@@ -16348,6 +16295,16 @@ export default function App() {
                     />
                     <label htmlFor="toggle-milestones" className="text-xs font-bold uppercase text-slate-600 dark:text-slate-400">{t.showMilestones}</label>
                   </div>
+                  <div className="flex items-center space-x-2">
+                    <input 
+                      type="checkbox" 
+                      id="toggle-animations"
+                      className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                      checked={displayConfigs.showAnimations}
+                      onChange={(e) => setDisplayConfigs(prev => ({ ...prev, showAnimations: e.target.checked, animationsV2Enabled: true }))}
+                    />
+                    <label htmlFor="toggle-animations" className="text-xs font-bold uppercase text-slate-600 dark:text-slate-400">{t.showAnimations}</label>
+                  </div>
                 </CardContent>
               </Card>
             </motion.div>
@@ -17382,7 +17339,7 @@ export default function App() {
                         )}
                       </div>
                       
-                      <div className={cn("flex flex-col items-center w-full", celebration.visible && "hidden")}>
+                      <div className="flex flex-col items-center w-full">
                         <div className="grid w-full gap-2 grid-cols-1 max-w-2xl mx-auto">
                           {/* Match Section */}
                           <div className="flex flex-col items-center p-3 md:p-4 rounded-3xl transition-all duration-500">
@@ -19872,280 +19829,13 @@ export default function App() {
           </div>
         )}
 
-      {/* Full-screen Celebration Overlay (Animations only) */}
-      <AnimatePresence>
-        {celebration.visible && celebration.showAnimation && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-md p-4 overflow-hidden pointer-events-none select-none"
-          >
-            <motion.div
-              initial={celebration.type === 'over' ? { y: '100%', opacity: 0 } : { scale: 0.5, y: 100, rotate: -10 }}
-              animate={celebration.type === 'over' ? { y: ['100%', '0%', '0%', '100%'], opacity: [0, 1, 1, 0] } : { scale: 1, y: 0.001, rotate: 0, opacity: 1 }}
-              exit={celebration.type === 'over' ? { y: '100%', opacity: 0 } : { scale: 2, opacity: 0 }}
-              transition={celebration.type === 'over' 
-                ? { duration: 4, times: [0, 0.2, 0.8, 1], ease: "easeInOut" } 
-                : { type: "spring", damping: 15 }
-              }
-              className="relative flex flex-col items-center gap-6"
-            >
-              {/* Badge for Demo Type */}
-                <motion.div
-                  initial={{ y: -20, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  transition={{ delay: 0.1 }}
-                  className="px-4 py-1.5 bg-white/10 backdrop-blur-md rounded-full border border-white/20 flex items-center gap-2"
-                >
-                  <div className={cn(
-                    "w-2 h-2 rounded-full animate-pulse",
-                    celebration.type === 'four' ? 'bg-green-500' :
-                    celebration.type === 'six' ? 'bg-purple-500' :
-                    celebration.type === 'wicket' ? 'bg-red-500' :
-                    celebration.type === 'extra' ? 'bg-amber-500' : 'bg-indigo-500'
-                  )} />
-                  <div className="flex items-center gap-2">
-                    {(celebration.type === 'wicket' || celebration.type === 'dot') ? (
-                      <motion.div
-                        animate={{ rotate: 360 }}
-                        transition={{ duration: 2, repeat: Infinity, ease: "linear" }}
-                      >
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-red-500">
-                           <circle cx="12" cy="12" r="10" />
-                           <path d="M12 2a10 10 0 0 0-10 10" />
-                           <path d="M22 12a10 10 0 0 1-10 10" />
-                        </svg>
-                      </motion.div>
-                    ) : (
-                      <motion.div
-                        animate={{ rotate: [0, -20, 0] }}
-                        transition={{ duration: 1, repeat: Infinity }}
-                      >
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-amber-500">
-                          <path d="M18 2L4 16l2 2L20 4z" />
-                          <path d="M2 22l4-4" />
-                        </svg>
-                      </motion.div>
-                    )}
-                  </div>
-                </motion.div>
-
-              {/* Central Illustration / Demo Icon */}
-              <motion.div
-                initial={{ scale: 0, rotate: -45 }}
-                animate={{ scale: 1, rotate: 0 }}
-                transition={{ type: "spring", stiffness: 260, damping: 20, delay: 0.2 }}
-                className={cn(
-                  "p-8 rounded-full bg-white/5 border-2 relative",
-                  celebration.type === 'four' ? 'border-green-500/50 shadow-[0_0_50px_rgba(34,197,94,0.3)]' :
-                  celebration.type === 'six' ? 'border-purple-500/50 shadow-[0_0_50px_rgba(168,85,247,0.3)]' :
-                  celebration.type === 'wicket' ? 'border-red-500/50 shadow-[0_0_50px_rgba(239,68,68,0.3)]' :
-                  'border-indigo-500/50 shadow-[0_0_50px_rgba(99,102,241,0.3)]'
-                )}
-              >
-                {celebration.type === 'four' ? (
-                  <div className="flex flex-col items-center gap-2">
-                    <motion.div 
-                      className="filter drop-shadow-[0_0_20px_rgba(34,197,94,0.6)]"
-                      animate={{ scale: [1, 1.1, 1] }}
-                      transition={{ duration: 0.5, repeat: Infinity }}
-                    >
-                      <BallNumberWordLogo value={4} size="hero" animated={true} />
-                    </motion.div>
-                    <div className="text-xl font-black text-green-400 uppercase tracking-[0.3em]">{(t as any).boundary4 || (lang === 'bn' ? 'চার!' : 'FOUR!')}</div>
-                  </div>
-                ) : celebration.type === 'six' ? (
-                  <div className="flex flex-col items-center gap-2">
-                    <motion.div 
-                      className="filter drop-shadow-[0_0_20px_rgba(168,85,247,0.6)]"
-                      animate={{ scale: [1, 1.2, 1], rotate: [0, 5, -5, 0] }}
-                      transition={{ duration: 0.5, repeat: Infinity }}
-                    >
-                      <BallNumberWordLogo value={6} size="hero" animated={true} />
-                    </motion.div>
-                    <div className="text-xl font-black text-purple-400 uppercase tracking-[0.3em]">{(t as any).boundary6 || (lang === 'bn' ? 'ছক্কা!' : 'SIX!')}</div>
-                  </div>
-                ) : celebration.type === 'wicket' ? (
-                  <div className="relative w-24 h-24 flex items-center justify-center">
-                    {/* LBW Animation (Umpire Raising Finger) */}
-                    {(celebration.wicketType?.toLowerCase().includes('lbw') || celebration.wicketType?.toLowerCase().includes('এলবিডব্লিউ')) ? (
-                      <motion.div 
-                        className="flex flex-col items-center"
-                        initial={{ y: 20, opacity: 0 }}
-                        animate={{ y: -10, opacity: 1 }}
-                        transition={{ duration: 0.5, repeat: Infinity, repeatType: "reverse" }}
-                      >
-                        <div className="w-4 h-12 bg-white rounded-t-full border-2 border-red-500 shadow-lg" />
-                        <div className="w-10 h-8 bg-white rounded-b-xl border-x-2 border-b-2 border-red-500 shadow-md -mt-1" />
-                      </motion.div>
-                    ) : /* Caught Animation (Ball into two hands) */
-                    (celebration.wicketType?.toLowerCase().includes('caught') || celebration.wicketType?.toLowerCase().includes('ক্যাচ')) ? (
-                      <div className="flex items-center gap-4 relative">
-                        <motion.div animate={{ rotate: [-20, -5, -20] }} transition={{ duration: 0.5, repeat: Infinity }}><Hand size={40} className="text-red-400" /></motion.div>
-                        <motion.div animate={{ rotate: [20, 5, 20] }} transition={{ duration: 0.5, repeat: Infinity }}><Hand size={40} className="text-red-400 -scale-x-100" /></motion.div>
-                        <motion.div 
-                          className="absolute top-[-40px] left-1/2 -translate-x-1/2 w-4 h-4 bg-white rounded-full shadow-lg" 
-                          animate={{ y: [0, 45, 0], opacity: [0, 1, 0] }}
-                          transition={{ duration: 1, repeat: Infinity, ease: "easeIn" }}
-                        />
-                      </div>
-                    ) : /* Bowled/Stumped/RunOut (Stumps Breaking) */
-                    (celebration.wicketType?.toLowerCase().includes('bowled') || celebration.wicketType?.toLowerCase().includes('বোল্ড') || 
-                     celebration.wicketType?.toLowerCase().includes('stumped') || celebration.wicketType?.toLowerCase().includes('স্টাম্পড') ||
-                     celebration.wicketType?.toLowerCase().includes('run out') || celebration.wicketType?.toLowerCase().includes('রান আউট')) ? (
-                      <div className="relative flex items-center justify-center pt-8">
-                        {/* Crease Line for Run Out */}
-                        {(celebration.wicketType?.toLowerCase().includes('run out') || celebration.wicketType?.toLowerCase().includes('রান আউট')) && (
-                          <motion.div 
-                            className="absolute bottom-0 w-32 h-[2px] bg-white/40" 
-                            initial={{ scaleX: 0 }} 
-                            animate={{ scaleX: 1 }} 
-                          />
-                        )}
-                        {/* Stumps */}
-                        <div className="flex gap-2">
-                          {[1, 2, 3].map((i) => (
-                            <motion.div
-                              key={i}
-                              className="w-2 h-16 bg-white border border-red-500 rounded-sm"
-                              animate={{ 
-                                rotate: [0, i === 2 ? 0 : (i === 1 ? -15 : 15), 0],
-                                y: [0, i === 2 ? -5 : (i === 1 ? -2 : -2), 0]
-                              }}
-                              transition={{ duration: 0.4, repeat: Infinity }}
-                            />
-                          ))}
-                        </div>
-                        {/* Ball hitting stumps */}
-                        <motion.div 
-                          className="absolute w-4 h-4 bg-white rounded-full shadow-md z-10"
-                          initial={{ x: -100, y: 0 }}
-                          animate={{ x: 0, y: 10, opacity: [1, 1, 0] }}
-                          transition={{ duration: 0.8, repeat: Infinity, ease: "linear" }}
-                        />
-                      </div>
-                    ) : (
-                      <UserMinus size={64} className="text-red-500" />
-                    )}
-                  </div>
-                ) : celebration.type === 'dot' ? (
-                  <div className="flex flex-col items-center gap-2">
-                    <div className="text-6xl font-black text-indigo-400">0</div>
-                    <div className="text-xs font-black text-indigo-300 uppercase tracking-widest">{t.dotBall}</div>
-                  </div>
-                ) : celebration.type === 'over' ? (
-                  <div className="flex flex-col items-center justify-center p-4">
-                    <div className="text-[10px] font-black text-indigo-300 uppercase tracking-[0.3em] mb-1">{t.overCompleted}</div>
-                    <div className="text-5xl font-black text-white mb-2">{celebration.overData?.num}</div>
-                    <div className="flex gap-4 items-center border-t border-white/10 pt-2">
-                       <div className="flex flex-col items-center">
-                          <span className="text-[8px] font-bold text-slate-400 uppercase">{t.runs}</span>
-                          <span className={cn(
-                            "text-2xl font-black",
-                            celebration.overData?.runs === 0 ? "text-indigo-400" : "text-green-400"
-                          )}>
-                            {celebration.overData?.runs}
-                          </span>
-                       </div>
-                       <div className="w-[1px] h-8 bg-white/10" />
-                       <div className="flex flex-col items-center">
-                          <span className="text-[8px] font-bold text-slate-400 uppercase">{t.wicket}</span>
-                          <span className="text-2xl font-black text-red-400">{celebration.overData?.wickets}</span>
-                       </div>
-                    </div>
-                  </div>
-                ) : celebration.type === 'extra' ? (
-                  <div className="flex flex-col items-center gap-1">
-                    <div className="text-7xl font-black text-amber-500">{(celebration.value || 0) + 1}</div>
-                    <div className="text-xs font-black text-amber-300 uppercase tracking-widest whitespace-nowrap">
-                      {celebration.extraType} {celebration.value && celebration.value > 0 ? `+ ${celebration.value}` : ''}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center gap-2">
-                    <div className="text-7xl font-black text-white">{celebration.value}</div>
-                    <div className="text-xs font-black text-indigo-300 uppercase tracking-widest">{t.runs}</div>
-                  </div>
-                )}
-                
-                {/* Orbital dots */}
-                {[...Array(6)].map((_, i) => (
-                  <motion.div
-                    key={`orbit-${i}`}
-                    animate={{ rotate: 360 }}
-                    transition={{ duration: 3, repeat: Infinity, ease: "linear", delay: i * 0.2 }}
-                    className="absolute inset-0"
-                  >
-                    <div className={cn(
-                      "absolute top-0 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full",
-                      celebration.type === 'four' ? 'bg-green-400' :
-                      celebration.type === 'six' ? 'bg-purple-400' : 
-                      celebration.type === 'wicket' ? 'bg-red-400' :
-                      celebration.type === 'extra' ? 'bg-amber-400' :
-                      'bg-indigo-400'
-                    )} />
-                  </motion.div>
-                ))}
-              </motion.div>
-
-              {/* Text Result */}
-              <div className="flex flex-col items-center">
-                <motion.div 
-                  initial={{ y: 20, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  transition={{ delay: 0.3 }}
-                  className={cn(
-                    "text-6xl md:text-9xl font-black italic tracking-tighter drop-shadow-[0_10px_30px_rgba(0,0,0,0.5)] text-center bg-clip-text text-transparent bg-gradient-to-b",
-                    celebration.type === 'four' ? 'from-green-300 to-green-600' :
-                    celebration.type === 'six' ? 'from-purple-300 to-purple-600' : 
-                    celebration.type === 'wicket' ? 'from-red-400 to-red-700' :
-                    celebration.type === 'over' && celebration.overData?.runs === 0 ? 'from-indigo-300 to-indigo-600' : 'from-slate-200 to-slate-500'
-                  )}
-                >
-                  {celebration.type === 'four' ? t.celebrationFour :
-                  celebration.type === 'six' ? t.celebrationSix : 
-                  celebration.type === 'wicket' ? t.celebrationWicket :
-                  celebration.type === 'over' && celebration.overData?.runs === 0 ? t.maidenOver : ""}
-                </motion.div>
-                
-                {celebration.type === 'wicket' && celebration.wicketType && (
-                  <motion.div 
-                    initial={{ opacity: 0, scale: 0.8 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ delay: 0.4 }}
-                    className="mt-4 text-white/90 text-2xl md:text-4xl font-black uppercase tracking-widest bg-red-600/20 px-8 py-2 rounded-2xl backdrop-blur-md border border-red-500/30 shadow-lg"
-                  >
-                    {celebration.wicketType}
-                  </motion.div>
-                )}
-              </div>
-              
-              {/* Particle Effects (Simulated with multiple dots) */}
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                {[...Array(20)].map((_, i) => (
-                  <motion.div
-                    key={i}
-                    initial={{ x: 0, y: 0 }}
-                    animate={{ 
-                      x: Math.cos(i * 18 * Math.PI / 180) * (200 + Math.random() * 100),
-                      y: Math.sin(i * 18 * Math.PI / 180) * (200 + Math.random() * 100),
-                      opacity: 0,
-                      scale: 0
-                    }}
-                    transition={{ duration: 1.5, ease: "easeOut", delay: 0.2 }}
-                    className={cn(
-                      "w-2 h-2 rounded-full absolute",
-                      celebration.type === 'four' ? 'bg-green-500' :
-                      celebration.type === 'six' ? 'bg-purple-500' : 'bg-red-500'
-                    )}
-                  />
-                ))}
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Full-screen Celebration Overlay */}
+      <CricketCelebrationOverlay
+        celebration={celebration}
+        lang={lang}
+        t={t}
+        onDismiss={dismissCelebration}
+      />
 
       {/* Team Score Edit Modal */}
       {/* Match Schedule Modal */}

@@ -1,0 +1,1139 @@
+import React from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Award, Crown, Flame, Hand, ShieldAlert, Trophy, UserMinus, X } from 'lucide-react';
+import { BallEvent, BowlerStats, MatchState, PlayerStats } from '../types';
+import { BallNumberWordLogo } from './BallNumberWordLogo';
+import { toBengaliDigits } from './MatchCountdown';
+import { cn } from '@/lib/utils';
+
+export type CelebrationType =
+  | 'four'
+  | 'six'
+  | 'wicket'
+  | 'hat_trick'
+  | 'five_wickets'
+  | 'ten_wickets'
+  | 'milestone_runs'
+  | 'run'
+  | 'dot'
+  | 'extra'
+  | 'over'
+  | null;
+
+export interface CelebrationState {
+  type: CelebrationType;
+  visible: boolean;
+  showAnimation?: boolean;
+  wicketType?: string;
+  value?: number;
+  extraType?: string;
+  overData?: { runs: number; wickets: number; num: number };
+  totalScore?: string;
+  milestoneRuns?: number;
+  milestoneScope?: 'player' | 'team';
+  playerName?: string;
+  teamName?: string;
+  bowlerName?: string;
+  subLabel?: string;
+  eventKey?: string;
+}
+
+function normalizeName(name?: string | null): string {
+  return String(name || '')
+    .replace(/\*+$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function isNonHatTrickWicketType(wt?: string): boolean {
+  if (!wt) return false;
+  const low = wt.toLowerCase().trim();
+  return (
+    low.includes('run out') ||
+    low.includes('runout') ||
+    low.includes('run_out') ||
+    low.includes('রান আউট') ||
+    low.includes('retired') ||
+    low.includes('রিটায়ার্ড') ||
+    low === 'ro' ||
+    low === 'r' ||
+    low === 'ret'
+  );
+}
+
+function isWicketTokenEligibleForHatTrick(token: string): 'wicket' | 'ignore' | 'break' {
+  const s = String(token || '').trim();
+  if (!s || s === '|') return 'ignore';
+  const low = s.toLowerCase();
+
+  // Pure wide without wicket does not count as a legal ball that breaks a hat-trick
+  if (/^(?:wd|wide)(?:\+\d+)?$/i.test(low)) return 'ignore';
+
+  // Run out / retired out do not count toward hat-trick
+  if (/^(?:ro|r|ret)(?:\+\d+)?$/i.test(low) || isNonHatTrickWicketType(low)) {
+    return 'break';
+  }
+
+  // Wicket notations: W, C, B, LBW, ST, HW, C&B, WD+W, NB+W, Caught, Bowled, Stumped, etc.
+  if (
+    /^(?:w|c|b|lbw|st|hw|c&b|wd\+w|nb\+w|wkt|wicket|wickets|caught|bowled|stumped|hit\s*wicket|caught\s*&\s*bowled|out)(?:\+\d+)?$/i.test(
+      low
+    )
+  ) {
+    return 'wicket';
+  }
+
+  return 'break';
+}
+
+export function countConsecutiveWicketsFromMatch(m: MatchState): number {
+  const history = Array.isArray(m.history) ? m.history : [];
+  let historyCount = 0;
+  let historyStoppedOnNonWicket = false;
+
+  if (history.length > 0 && history[0]?.type !== 'bulk_over') {
+    for (const ev of history) {
+      if (!ev || ev.type === 'bulk_over') break;
+      if (ev.isWicket) {
+        if (isNonHatTrickWicketType(ev.wicketType)) {
+          historyStoppedOnNonWicket = true;
+          break;
+        }
+        historyCount++;
+        continue;
+      }
+      // Non-wicket wide does not break consecutive legal deliveries
+      if (ev.isWide) continue;
+      historyStoppedOnNonWicket = true;
+      break;
+    }
+  }
+
+  let recentCount = 0;
+  const recentBalls = Array.isArray(m.liveRecentBalls) ? m.liveRecentBalls : [];
+  if (recentBalls.length > 0) {
+    for (let i = recentBalls.length - 1; i >= 0; i--) {
+      const verdict = isWicketTokenEligibleForHatTrick(recentBalls[i]);
+      if (verdict === 'wicket') {
+        recentCount++;
+      } else if (verdict === 'ignore') {
+        continue;
+      } else {
+        break;
+      }
+    }
+  }
+
+  if (historyStoppedOnNonWicket && historyCount === 0) {
+    return 0;
+  }
+
+  return Math.max(historyCount, recentCount);
+}
+
+function getActiveBattingList(m: MatchState): PlayerStats[] {
+  if (Array.isArray(m.battingStats) && m.battingStats.length > 0) {
+    return m.battingStats;
+  }
+  const t1 = (m.team1 || '').toLowerCase();
+  const t2 = (m.team2 || '').toLowerCase();
+  const bat = (m.battingTeam || '').toLowerCase();
+  const isT2 = Boolean(bat && t2 && bat === t2 && bat !== t1);
+  if (isT2 && Array.isArray(m.team2BattingStats) && m.team2BattingStats.length > 0) {
+    return m.team2BattingStats;
+  }
+  if (!isT2 && Array.isArray(m.team1BattingStats) && m.team1BattingStats.length > 0) {
+    return m.team1BattingStats;
+  }
+  return [];
+}
+
+function getAllBowlersList(m: MatchState): BowlerStats[] {
+  const list: BowlerStats[] = [];
+  if (m.liveBowlerStats && m.liveBowlerStats.name) {
+    list.push(m.liveBowlerStats);
+  }
+  if (Array.isArray(m.team1BowlingStats)) list.push(...m.team1BowlingStats);
+  if (Array.isArray(m.team2BowlingStats)) list.push(...m.team2BowlingStats);
+  return list;
+}
+
+function formatLiveScoreSummary(m: MatchState): string {
+  const bpo = m.format === '100' ? 5 : 6;
+  const ov = `${Math.floor((m.balls || 0) / bpo)}.${(m.balls || 0) % bpo}`;
+  return `${m.score || 0}/${m.wickets || 0} (${ov})`;
+}
+
+export function detectCricketCelebration(
+  prev: MatchState,
+  next: MatchState,
+  lang: 'en' | 'bn'
+): CelebrationState | null {
+  if (!prev || !next || prev.id !== next.id) return null;
+  if (next.sport === 'football') return null;
+
+  const prevScore = prev.score || 0;
+  const nextScore = next.score || 0;
+  const prevWkts = prev.wickets || 0;
+  const nextWkts = next.wickets || 0;
+  const prevBalls = prev.balls || 0;
+  const nextBalls = next.balls || 0;
+  const prevHistoryLen = prev.history?.length || 0;
+  const nextHistoryLen = next.history?.length || 0;
+
+  // Ignore undo, reset, or innings loop-over
+  if (
+    nextScore < prevScore ||
+    nextWkts < prevWkts ||
+    nextBalls < prevBalls ||
+    nextHistoryLen < prevHistoryLen
+  ) {
+    return null;
+  }
+
+  // Guard against initial cold hydration / massive live-sync catch-up jump
+  const isColdHydrationJump =
+    prevBalls === 0 &&
+    prevScore === 0 &&
+    prevWkts === 0 &&
+    (nextBalls > 3 || nextScore > 16 || nextWkts > 1);
+  const isLiveFeedPollJump =
+    prev.lastSyncedAt !== next.lastSyncedAt &&
+    (nextScore - prevScore > 18 || nextBalls - prevBalls > 6 || nextWkts - prevWkts > 1);
+
+  if (isColdHydrationJump || isLiveFeedPollJump) {
+    return null;
+  }
+
+  const battingTeamName = next.battingTeam || next.team1 || (lang === 'bn' ? 'ব্যাটিং দল' : 'Batting Team');
+  const scoreSummary = formatLiveScoreSummary(next);
+  const newestEvent: BallEvent | undefined =
+    nextHistoryLen > prevHistoryLen ? next.history?.[0] : undefined;
+
+  // Determine ball boundary runs & wicket context on the latest transition
+  const scoreDelta = nextScore - prevScore;
+  const wktDelta = nextWkts - prevWkts;
+
+  const latestRecentToken = (() => {
+    const prevRec = prev.liveRecentBalls || [];
+    const nextRec = next.liveRecentBalls || [];
+    if (nextRec.length > prevRec.length) {
+      return nextRec[nextRec.length - 1];
+    }
+    if (nextRec.length > 0 && (scoreDelta > 0 || wktDelta > 0 || nextBalls > prevBalls)) {
+      const candidate = nextRec[nextRec.length - 1];
+      const prevCandidate = prevRec[prevRec.length - 1];
+      if (candidate !== prevCandidate || scoreDelta > 0 || wktDelta > 0) {
+        return candidate;
+      }
+    }
+    return undefined;
+  })();
+
+  const isFourEvent = Boolean(
+    newestEvent
+      ? !newestEvent.isWide &&
+          (newestEvent.runsOnly === 4 ||
+            (!newestEvent.isNoBall && !newestEvent.isBye && !newestEvent.isLegBye && newestEvent.runs === 4))
+      : scoreDelta === 4 || (latestRecentToken && /^(?:NB\+)?4$/i.test(latestRecentToken.trim()))
+  );
+
+  const isSixEvent = Boolean(
+    newestEvent
+      ? !newestEvent.isWide &&
+          (newestEvent.runsOnly === 6 ||
+            (!newestEvent.isNoBall && !newestEvent.isBye && !newestEvent.isLegBye && newestEvent.runs === 6))
+      : scoreDelta === 6 || (latestRecentToken && /^(?:NB\+)?6$/i.test(latestRecentToken.trim()))
+  );
+
+  const isWicketEvent = Boolean(
+    wktDelta > 0 || (newestEvent && newestEvent.isWicket)
+  );
+
+  const resolvedWicketType = (() => {
+    if (!isWicketEvent) return undefined;
+    if (newestEvent?.wicketType) return newestEvent.wicketType;
+    const tok = String(latestRecentToken || next.liveBallEvent || '').trim().toUpperCase();
+    if (tok.startsWith('LBW')) return lang === 'bn' ? 'এলবিডব্লিউ (LBW)' : 'LBW';
+    if (tok === 'C' || tok.startsWith('C+')) return lang === 'bn' ? 'ক্যাচ আউট' : 'Caught';
+    if (tok === 'B' || tok.startsWith('B+')) return lang === 'bn' ? 'বোল্ড' : 'Bowled';
+    if (tok === 'R' || tok.startsWith('R+') || tok === 'RO' || tok.startsWith('RO+')) {
+      return lang === 'bn' ? 'রান আউট' : 'Run Out';
+    }
+    if (tok.startsWith('ST')) return lang === 'bn' ? 'স্টাম্পড' : 'Stumped';
+    if (tok.startsWith('HW')) return lang === 'bn' ? 'হিট উইকেট' : 'Hit Wicket';
+    if (tok.startsWith('RET')) return lang === 'bn' ? 'রিটায়ার্ড আউট' : 'Retired Out';
+    return lang === 'bn' ? 'উইকেট' : 'Wicket';
+  })();
+
+  // Check Bowler 5-Wicket Haul & 10-Wicket Haul
+  const prevBowlers = getAllBowlersList(prev);
+  const nextBowlers = getAllBowlersList(next);
+  let bowlerTenWicketsName: string | undefined;
+  let bowlerFiveWicketsName: string | undefined;
+
+  for (const nb of nextBowlers) {
+    const key = normalizeName(nb.name);
+    if (!key) continue;
+    const pb = prevBowlers.find(b => normalizeName(b.name) === key);
+    const prevBwWkts = pb ? (pb.wickets || 0) : 0;
+    const nextBwWkts = nb.wickets || 0;
+    if (prevBwWkts < 10 && nextBwWkts >= 10) {
+      bowlerTenWicketsName = nb.name;
+    } else if (prevBwWkts < 5 && nextBwWkts >= 5) {
+      bowlerFiveWicketsName = nb.name;
+    }
+  }
+
+  const activeBowlerName =
+    next.liveBowlerStats?.name || next.liveBowler || bowlerTenWicketsName || bowlerFiveWicketsName;
+
+  // 1. PRIORITY 1: 10 WICKETS (Team All-Out or Bowler 10-for)
+  if ((prevWkts < 10 && nextWkts >= 10) || bowlerTenWicketsName) {
+    return {
+      type: 'ten_wickets',
+      visible: true,
+      showAnimation: true,
+      wicketType: resolvedWicketType,
+      bowlerName: bowlerTenWicketsName || activeBowlerName,
+      teamName: battingTeamName,
+      totalScore: scoreSummary,
+      subLabel: bowlerTenWicketsName
+        ? lang === 'bn'
+          ? `${bowlerTenWicketsName} · ১০ উইকেট`
+          : `${bowlerTenWicketsName} · 10-Wicket Haul`
+        : lang === 'bn'
+          ? `${battingTeamName} অল-আউট · ${scoreSummary}`
+          : `${battingTeamName} All Out · ${scoreSummary}`,
+      eventKey: `10w-${next.id}-${nextWkts}-${nextBalls}`
+    };
+  }
+
+  // 2. PRIORITY 2: HAT-TRICK (3 wickets in 3 consecutive balls)
+  const prevConsec = countConsecutiveWicketsFromMatch(prev);
+  const nextConsec = countConsecutiveWicketsFromMatch(next);
+  if (
+    isWicketEvent &&
+    nextConsec >= 3 &&
+    nextConsec > prevConsec &&
+    (nextConsec === 3 || nextConsec % 3 === 0)
+  ) {
+    return {
+      type: 'hat_trick',
+      visible: true,
+      showAnimation: true,
+      wicketType: resolvedWicketType,
+      bowlerName: activeBowlerName,
+      teamName: battingTeamName,
+      totalScore: scoreSummary,
+      subLabel: activeBowlerName
+        ? lang === 'bn'
+          ? `${activeBowlerName} · টানা ৩ বলে ৩ উইকেট`
+          : `${activeBowlerName} · 3 Wickets in 3 Balls`
+        : lang === 'bn'
+          ? `টানা ৩ বলে ৩ উইকেট · ${scoreSummary}`
+          : `3 Wickets in 3 Balls · ${scoreSummary}`,
+      eventKey: `ht-${next.id}-${nextWkts}-${nextBalls}`
+    };
+  }
+
+  // 3. PRIORITY 3: 5 WICKETS (Bowler 5-for OR Team 5th Wicket)
+  if (bowlerFiveWicketsName || (prevWkts < 5 && nextWkts >= 5)) {
+    return {
+      type: 'five_wickets',
+      visible: true,
+      showAnimation: true,
+      wicketType: resolvedWicketType,
+      bowlerName: bowlerFiveWicketsName || activeBowlerName,
+      teamName: battingTeamName,
+      totalScore: scoreSummary,
+      subLabel: bowlerFiveWicketsName
+        ? lang === 'bn'
+          ? `${bowlerFiveWicketsName} · ৫ উইকেট অর্জন`
+          : `${bowlerFiveWicketsName} · 5-Wicket Haul`
+        : lang === 'bn'
+          ? `${battingTeamName} · ৫ উইকেটের পতন (${scoreSummary})`
+          : `${battingTeamName} · 5 Wickets Down (${scoreSummary})`,
+      eventKey: `5w-${next.id}-${nextWkts}-${nextBalls}-${bowlerFiveWicketsName || 'team'}`
+    };
+  }
+
+  // 4. PRIORITY 4: RUN MILESTONES (50, 100, 150, 200, 250, 300, 350...)
+  // Check both Batter milestones AND Team milestones (any multiple of 50)
+  const prevBatters = getActiveBattingList(prev);
+  const nextBatters = getActiveBattingList(next);
+  let bestPlayerMilestone: { milestone: number; player: PlayerStats } | null = null;
+
+  nextBatters.forEach((nb, idx) => {
+    const cleanNextName = normalizeName(nb.name);
+    const sameIdxPrev = prevBatters[idx];
+    const pb =
+      sameIdxPrev && normalizeName(sameIdxPrev.name) === cleanNextName
+        ? sameIdxPrev
+        : prevBatters.find(p => normalizeName(p.name) === cleanNextName);
+    const pRuns = pb ? pb.runs || 0 : 0;
+    const nRuns = nb.runs || 0;
+    if (nRuns > pRuns && nRuns >= 50) {
+      const prevBucket = Math.floor(pRuns / 50);
+      const nextBucket = Math.floor(nRuns / 50);
+      if (nextBucket > prevBucket) {
+        const milestone = nextBucket * 50;
+        if (!bestPlayerMilestone || milestone > bestPlayerMilestone.milestone) {
+          bestPlayerMilestone = { milestone, player: nb };
+        }
+      }
+    }
+  });
+
+  let teamMilestone: number | null = null;
+  if (nextScore > prevScore && nextScore >= 50) {
+    const prevTeamBucket = Math.floor(prevScore / 50);
+    const nextTeamBucket = Math.floor(nextScore / 50);
+    if (nextTeamBucket > prevTeamBucket) {
+      teamMilestone = nextTeamBucket * 50;
+    }
+  }
+
+  const boundaryTag = isSixEvent
+    ? lang === 'bn'
+      ? 'ছক্কা (+৬)'
+      : 'SIX (+6)'
+    : isFourEvent
+      ? lang === 'bn'
+        ? 'চার (+৪)'
+        : 'FOUR (+4)'
+      : null;
+
+  if (bestPlayerMilestone) {
+    const { milestone, player } = bestPlayerMilestone as { milestone: number; player: PlayerStats };
+    const extras: string[] = [];
+    if (boundaryTag) extras.push(boundaryTag);
+    if (teamMilestone) {
+      extras.push(
+        lang === 'bn'
+          ? `${battingTeamName} ${toBengaliDigits(teamMilestone)}`
+          : `${battingTeamName} ${teamMilestone}`
+      );
+    }
+    const cleanPName = String(player.name || '').replace(/\*+$/, '').trim();
+    return {
+      type: 'milestone_runs',
+      visible: true,
+      showAnimation: true,
+      milestoneRuns: milestone,
+      milestoneScope: 'player',
+      playerName: cleanPName,
+      teamName: battingTeamName,
+      value: player.runs,
+      totalScore: scoreSummary,
+      subLabel:
+        extras.length > 0
+          ? `${cleanPName} ${player.runs} (${player.balls}) • ${extras.join(' • ')}`
+          : `${cleanPName} • ${player.runs}* (${player.balls})`,
+      eventKey: `ms-p-${next.id}-${cleanPName}-${milestone}-${nextBalls}`
+    };
+  }
+
+  if (teamMilestone) {
+    return {
+      type: 'milestone_runs',
+      visible: true,
+      showAnimation: true,
+      milestoneRuns: teamMilestone,
+      milestoneScope: 'team',
+      teamName: battingTeamName,
+      value: nextScore,
+      totalScore: scoreSummary,
+      subLabel: boundaryTag
+        ? `${battingTeamName} ${scoreSummary} • ${boundaryTag}`
+        : `${battingTeamName} • ${scoreSummary}`,
+      eventKey: `ms-t-${next.id}-${teamMilestone}-${nextBalls}`
+    };
+  }
+
+  // 5. PRIORITY 5: SINGLE WICKET
+  if (isWicketEvent) {
+    return {
+      type: 'wicket',
+      visible: true,
+      showAnimation: true,
+      wicketType: resolvedWicketType,
+      bowlerName: activeBowlerName,
+      teamName: battingTeamName,
+      totalScore: scoreSummary,
+      subLabel: `${battingTeamName} • ${scoreSummary}`,
+      eventKey: `wkt-${next.id}-${nextWkts}-${nextBalls}`
+    };
+  }
+
+  // 6. PRIORITY 6: SIX (6)
+  if (isSixEvent) {
+    return {
+      type: 'six',
+      visible: true,
+      showAnimation: true,
+      value: 6,
+      teamName: battingTeamName,
+      totalScore: scoreSummary,
+      subLabel: `${battingTeamName} • ${scoreSummary}`,
+      eventKey: `6-${next.id}-${nextScore}-${nextBalls}`
+    };
+  }
+
+  // 7. PRIORITY 7: FOUR (4)
+  if (isFourEvent) {
+    return {
+      type: 'four',
+      visible: true,
+      showAnimation: true,
+      value: 4,
+      teamName: battingTeamName,
+      totalScore: scoreSummary,
+      subLabel: `${battingTeamName} • ${scoreSummary}`,
+      eventKey: `4-${next.id}-${nextScore}-${nextBalls}`
+    };
+  }
+
+  return null;
+}
+
+interface CricketCelebrationOverlayProps {
+  celebration: CelebrationState;
+  lang: 'en' | 'bn';
+  t: {
+    celebrationFour: string;
+    celebrationSix: string;
+    celebrationWicket: string;
+    maidenOver?: string;
+    runs?: string;
+    wicket?: string;
+    dotBall?: string;
+    overCompleted?: string;
+  };
+  onDismiss: () => void;
+}
+
+function getMilestoneHeadline(milestone: number, scope: 'player' | 'team' | undefined, lang: 'en' | 'bn'): string {
+  const numStr = lang === 'bn' ? toBengaliDigits(milestone) : String(milestone);
+  if (scope === 'team') {
+    return lang === 'bn' ? `দলীয় ${numStr} রান!` : `TEAM ${numStr}!`;
+  }
+  if (milestone === 50) return lang === 'bn' ? 'অর্ধশতক (৫০)!' : 'HALF CENTURY!';
+  if (milestone === 100) return lang === 'bn' ? 'শতক (১০০)!' : 'CENTURY!';
+  if (milestone === 150) return lang === 'bn' ? '১৫০ রান!' : '150 RUNS!';
+  if (milestone === 200) return lang === 'bn' ? 'ডাবল সেঞ্চুরি!' : 'DOUBLE CENTURY!';
+  if (milestone === 250) return lang === 'bn' ? '২৫০ রান!' : '250 RUNS!';
+  if (milestone === 300) return lang === 'bn' ? 'ট্রিপল সেঞ্চুরি!' : 'TRIPLE CENTURY!';
+  return lang === 'bn' ? `${numStr} রান মাইলস্টোন!` : `${numStr} RUNS!`;
+}
+
+export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps> = ({
+  celebration,
+  lang,
+  t,
+  onDismiss
+}) => {
+  const isActive = Boolean(celebration.visible && celebration.showAnimation && celebration.type);
+
+  const getTheme = () => {
+    switch (celebration.type) {
+      case 'four':
+        return {
+          ringBorder: 'border-emerald-400/60',
+          cardBorder: 'border-emerald-500/40',
+          glowColor: 'shadow-[0_0_70px_rgba(16,185,129,0.45)]',
+          gradientText: 'from-emerald-200 via-emerald-400 to-teal-500',
+          accentBg: 'bg-emerald-500',
+          chipBg: 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200',
+          particleColor: 'bg-emerald-400'
+        };
+      case 'six':
+        return {
+          ringBorder: 'border-violet-400/60',
+          cardBorder: 'border-violet-500/40',
+          glowColor: 'shadow-[0_0_80px_rgba(139,92,246,0.5)]',
+          gradientText: 'from-amber-200 via-fuchsia-300 to-violet-500',
+          accentBg: 'bg-violet-500',
+          chipBg: 'bg-violet-500/15 border-violet-400/40 text-violet-200',
+          particleColor: 'bg-violet-400'
+        };
+      case 'hat_trick':
+        return {
+          ringBorder: 'border-amber-400/75',
+          cardBorder: 'border-rose-500/50',
+          glowColor: 'shadow-[0_0_90px_rgba(244,63,94,0.55)]',
+          gradientText: 'from-amber-200 via-rose-400 to-red-600',
+          accentBg: 'bg-rose-500',
+          chipBg: 'bg-rose-500/20 border-amber-400/50 text-amber-200',
+          particleColor: 'bg-amber-400'
+        };
+      case 'five_wickets':
+        return {
+          ringBorder: 'border-red-400/70',
+          cardBorder: 'border-red-500/45',
+          glowColor: 'shadow-[0_0_80px_rgba(239,68,68,0.5)]',
+          gradientText: 'from-red-200 via-rose-400 to-red-600',
+          accentBg: 'bg-red-500',
+          chipBg: 'bg-red-500/20 border-red-400/40 text-red-100',
+          particleColor: 'bg-red-400'
+        };
+      case 'ten_wickets':
+        return {
+          ringBorder: 'border-amber-300/80',
+          cardBorder: 'border-red-500/60',
+          glowColor: 'shadow-[0_0_100px_rgba(239,68,68,0.65)]',
+          gradientText: 'from-amber-200 via-red-400 to-rose-600',
+          accentBg: 'bg-red-600',
+          chipBg: 'bg-red-600/25 border-amber-400/50 text-amber-100',
+          particleColor: 'bg-red-400'
+        };
+      case 'milestone_runs':
+        return {
+          ringBorder: 'border-amber-300/80',
+          cardBorder: 'border-amber-400/50',
+          glowColor: 'shadow-[0_0_95px_rgba(245,158,11,0.55)]',
+          gradientText: 'from-yellow-100 via-amber-300 to-amber-500',
+          accentBg: 'bg-amber-400',
+          chipBg: 'bg-amber-500/20 border-amber-400/50 text-amber-100',
+          particleColor: 'bg-amber-300'
+        };
+      case 'wicket':
+      default:
+        return {
+          ringBorder: 'border-red-500/65',
+          cardBorder: 'border-red-500/40',
+          glowColor: 'shadow-[0_0_70px_rgba(239,68,68,0.45)]',
+          gradientText: 'from-rose-200 via-red-400 to-red-700',
+          accentBg: 'bg-red-500',
+          chipBg: 'bg-red-500/20 border-red-400/40 text-red-100',
+          particleColor: 'bg-red-400'
+        };
+    }
+  };
+
+  const theme = getTheme();
+
+  const renderWicketGraphic = () => {
+    const wtLow = (celebration.wicketType || '').toLowerCase();
+    if (wtLow.includes('lbw') || wtLow.includes('এলবিডব্লিউ')) {
+      return (
+        <div className="relative flex flex-col items-center justify-center w-24 h-24">
+          <motion.div
+            initial={{ y: 24, opacity: 0 }}
+            animate={{ y: [-4, -12, -4], opacity: 1 }}
+            transition={{ duration: 0.7, repeat: Infinity, ease: 'easeInOut' }}
+            className="flex flex-col items-center"
+          >
+            <div className="w-4 h-12 bg-white rounded-t-full border-2 border-red-500 shadow-lg" />
+            <div className="w-10 h-8 bg-white rounded-b-xl border-x-2 border-b-2 border-red-500 shadow-md -mt-1" />
+          </motion.div>
+          <span className="mt-1 text-[10px] font-black tracking-widest text-red-300 uppercase">OUT!</span>
+        </div>
+      );
+    }
+
+    if (wtLow.includes('caught') || wtLow.includes('ক্যাচ')) {
+      return (
+        <div className="relative flex items-center justify-center gap-3 w-24 h-24">
+          <motion.div
+            animate={{ rotate: [-22, -4, -22], y: [0, -3, 0] }}
+            transition={{ duration: 0.55, repeat: Infinity }}
+          >
+            <Hand size={38} className="text-red-400" />
+          </motion.div>
+          <motion.div
+            animate={{ rotate: [22, 4, 22], y: [0, -3, 0] }}
+            transition={{ duration: 0.55, repeat: Infinity }}
+          >
+            <Hand size={38} className="text-red-400 -scale-x-100" />
+          </motion.div>
+          <motion.div
+            className="absolute top-1 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-red-500 border border-white/70 shadow-lg"
+            animate={{ y: [0, 34, 28], scale: [0.8, 1.15, 1] }}
+            transition={{ duration: 0.9, repeat: Infinity, ease: 'easeOut' }}
+          />
+        </div>
+      );
+    }
+
+    // Stumps & flying bails for Bowled, Stumped, Run Out, Hit Wicket, or general Wicket
+    return (
+      <div className="relative flex items-center justify-center w-28 h-24 pt-4">
+        {wtLow.includes('run out') || wtLow.includes('রান আউট') ? (
+          <motion.div
+            className="absolute bottom-2 w-28 h-[2px] bg-white/60"
+            initial={{ scaleX: 0 }}
+            animate={{ scaleX: 1 }}
+          />
+        ) : null}
+        {/* Flying Bails */}
+        <motion.div
+          className="absolute top-3 left-6 w-4 h-1.5 rounded-full bg-amber-300"
+          animate={{ x: [-4, -18], y: [0, -14], rotate: [-10, -55], opacity: [1, 0.2, 1] }}
+          transition={{ duration: 0.65, repeat: Infinity, repeatType: 'reverse' }}
+        />
+        <motion.div
+          className="absolute top-3 right-6 w-4 h-1.5 rounded-full bg-amber-300"
+          animate={{ x: [4, 18], y: [0, -16], rotate: [10, 60], opacity: [1, 0.2, 1] }}
+          transition={{ duration: 0.65, repeat: Infinity, repeatType: 'reverse' }}
+        />
+        {/* 3 Wooden Stumps */}
+        <div className="flex gap-2.5 items-end">
+          {[0, 1, 2].map(i => (
+            <motion.div
+              key={i}
+              className="w-2.5 h-16 bg-gradient-to-b from-amber-100 to-amber-300 border border-red-500 rounded-sm shadow-md"
+              animate={{
+                rotate: i === 0 ? [-6, -24, -6] : i === 2 ? [6, 26, 6] : [0, 8, 0],
+                y: i === 1 ? [0, -6, 0] : [0, -2, 0]
+              }}
+              transition={{ duration: 0.5, repeat: Infinity, ease: 'easeInOut' }}
+            />
+          ))}
+        </div>
+        {/* Red leather ball impact */}
+        <motion.div
+          className="absolute w-4 h-4 rounded-full bg-red-600 border border-white/60 shadow-lg"
+          initial={{ x: -55, y: -4, opacity: 0.9 }}
+          animate={{ x: [ -48, 0 ], y: [ -8, 6 ], opacity: [1, 1, 0] }}
+          transition={{ duration: 0.75, repeat: Infinity, ease: 'easeOut' }}
+        />
+      </div>
+    );
+  };
+
+  const renderHeroVisual = () => {
+    if (celebration.type === 'four') {
+      return (
+        <div className="flex flex-col items-center gap-2">
+          <motion.div
+            animate={{ scale: [1, 1.12, 1] }}
+            transition={{ duration: 0.6, repeat: Infinity }}
+            className="filter drop-shadow-[0_0_25px_rgba(16,185,129,0.7)]"
+          >
+            <BallNumberWordLogo value={4} size="hero" animated={true} />
+          </motion.div>
+          <motion.div
+            initial={{ scaleX: 0 }}
+            animate={{ scaleX: 1 }}
+            transition={{ duration: 0.45, ease: 'easeOut' }}
+            className="h-1 w-40 rounded-full bg-gradient-to-r from-transparent via-emerald-400 to-transparent"
+          />
+        </div>
+      );
+    }
+
+    if (celebration.type === 'six') {
+      return (
+        <div className="relative flex flex-col items-center gap-2">
+          <svg
+            viewBox="0 0 180 46"
+            className="w-40 h-10 -mb-2 overflow-visible"
+            aria-hidden="true"
+          >
+            <motion.path
+              d="M 10 40 Q 90 -18 170 36"
+              fill="none"
+              stroke="url(#sixArcGrad)"
+              strokeWidth="3"
+              strokeDasharray="6 4"
+              initial={{ pathLength: 0, opacity: 0 }}
+              animate={{ pathLength: 1, opacity: 1 }}
+              transition={{ duration: 0.75, ease: 'easeOut' }}
+            />
+            <defs>
+              <linearGradient id="sixArcGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#a78bfa" />
+                <stop offset="50%" stopColor="#f59e0b" />
+                <stop offset="100%" stopColor="#ec4899" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <motion.div
+            animate={{ scale: [1, 1.16, 1], rotate: [0, 4, -4, 0] }}
+            transition={{ duration: 0.55, repeat: Infinity }}
+            className="filter drop-shadow-[0_0_28px_rgba(139,92,246,0.75)]"
+          >
+            <BallNumberWordLogo value={6} size="hero" animated={true} />
+          </motion.div>
+        </div>
+      );
+    }
+
+    if (celebration.type === 'wicket') {
+      return renderWicketGraphic();
+    }
+
+    if (celebration.type === 'hat_trick') {
+      return (
+        <div className="flex flex-col items-center gap-3">
+          <motion.div
+            animate={{ y: [0, -6, 0], rotate: [-4, 4, -4] }}
+            transition={{ duration: 0.9, repeat: Infinity }}
+            className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-300 via-amber-500 to-rose-600 flex items-center justify-center shadow-lg shadow-amber-500/40 border border-amber-200/60"
+          >
+            <Crown size={28} className="text-slate-950 stroke-[2.5]" />
+          </motion.div>
+          <div className="flex items-center gap-3">
+            {[1, 2, 3].map(idx => (
+              <motion.div
+                key={idx}
+                initial={{ scale: 0, rotate: -20 }}
+                animate={{ scale: 1, rotate: [0, -8, 8, 0] }}
+                transition={{ delay: idx * 0.12, duration: 0.55 }}
+                className="flex flex-col items-center gap-1"
+              >
+                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-red-500 to-rose-700 border-2 border-amber-300 flex items-center justify-center font-black text-white text-sm shadow-md">
+                  W{idx}
+                </div>
+              </motion.div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (celebration.type === 'five_wickets') {
+      const fiveLabel = lang === 'bn' ? '৫' : '5';
+      return (
+        <div className="flex flex-col items-center gap-2.5">
+          <div className="relative flex items-center justify-center">
+            <motion.div
+              animate={{ scale: [1, 1.08, 1] }}
+              transition={{ duration: 0.7, repeat: Infinity }}
+              className="text-7xl md:text-8xl font-black font-mono tabular-nums tracking-tighter bg-clip-text text-transparent bg-gradient-to-b from-white via-red-300 to-red-600 drop-shadow-[0_6px_24px_rgba(239,68,68,0.6)]"
+            >
+              {fiveLabel}W
+            </motion.div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {[1, 2, 3, 4, 5].map(idx => (
+              <motion.span
+                key={idx}
+                initial={{ scale: 0, y: 10 }}
+                animate={{ scale: 1, y: 0 }}
+                transition={{ delay: 0.08 * idx, type: 'spring' }}
+                className="w-5 h-5 rounded-full bg-gradient-to-br from-red-500 to-rose-800 border border-white/60 shadow-sm flex items-center justify-center text-[9px] font-black text-white"
+              >
+                W
+              </motion.span>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (celebration.type === 'ten_wickets') {
+      const tenLabel = lang === 'bn' ? '১০' : '10';
+      return (
+        <div className="flex flex-col items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <motion.div
+              animate={{ rotate: [0, -10, 10, 0], scale: [1, 1.1, 1] }}
+              transition={{ duration: 0.85, repeat: Infinity }}
+              className="w-11 h-11 rounded-2xl bg-gradient-to-br from-amber-400 to-red-600 flex items-center justify-center border border-amber-200/70 shadow-lg"
+            >
+              <ShieldAlert size={24} className="text-white" />
+            </motion.div>
+            <div className="text-6xl md:text-8xl font-black font-mono tabular-nums tracking-tighter bg-clip-text text-transparent bg-gradient-to-b from-amber-200 via-red-400 to-red-600">
+              {tenLabel}W
+            </div>
+          </div>
+          <div className="grid grid-cols-5 gap-1.5">
+            {Array.from({ length: 10 }, (_, idx) => (
+              <motion.span
+                key={idx}
+                initial={{ scale: 0 }}
+                animate={{ scale: 1 }}
+                transition={{ delay: idx * 0.05, type: 'spring' }}
+                className="w-4 h-4 rounded-full bg-gradient-to-br from-red-500 to-red-800 border border-amber-300/70 flex items-center justify-center text-[8px] font-black text-white"
+              >
+                W
+              </motion.span>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (celebration.type === 'milestone_runs') {
+      const ms = celebration.milestoneRuns || 50;
+      const msDisplay = lang === 'bn' ? toBengaliDigits(ms) : String(ms);
+      const isCenturyOrMore = ms >= 100;
+      return (
+        <div className="flex flex-col items-center gap-2">
+          <motion.div
+            animate={{ y: [0, -5, 0], scale: [1, 1.08, 1] }}
+            transition={{ duration: 0.9, repeat: Infinity }}
+            className="w-12 h-12 rounded-2xl bg-gradient-to-br from-yellow-300 via-amber-400 to-amber-600 flex items-center justify-center shadow-lg shadow-amber-500/40 border border-yellow-100/70"
+          >
+            {isCenturyOrMore ? (
+              <Trophy size={26} className="text-slate-950 stroke-[2.5]" />
+            ) : (
+              <Award size={26} className="text-slate-950 stroke-[2.5]" />
+            )}
+          </motion.div>
+          <motion.div
+            initial={{ scale: 0.6, opacity: 0 }}
+            animate={{ scale: [1, 1.06, 1], opacity: 1 }}
+            transition={{ duration: 0.8, repeat: Infinity, repeatType: 'reverse' }}
+            className="text-7xl md:text-8xl font-black font-mono tabular-nums tracking-tighter bg-clip-text text-transparent bg-gradient-to-b from-yellow-100 via-amber-300 to-amber-500 drop-shadow-[0_8px_30px_rgba(245,158,11,0.6)] leading-none"
+          >
+            {msDisplay}
+          </motion.div>
+        </div>
+      );
+    }
+
+    if (celebration.type === 'over') {
+      return (
+        <div className="flex flex-col items-center justify-center p-2">
+          <div className="text-[10px] font-black text-indigo-300 uppercase tracking-[0.25em] mb-1">
+            {t.overCompleted || 'Over Completed'}
+          </div>
+          <div className="text-5xl font-black text-white mb-2">{celebration.overData?.num}</div>
+          <div className="flex gap-4 items-center border-t border-white/10 pt-2">
+            <div className="flex flex-col items-center">
+              <span className="text-[9px] font-bold text-slate-400 uppercase">{t.runs || 'Runs'}</span>
+              <span
+                className={cn(
+                  'text-2xl font-black font-mono',
+                  celebration.overData?.runs === 0 ? 'text-indigo-400' : 'text-emerald-400'
+                )}
+              >
+                {celebration.overData?.runs}
+              </span>
+            </div>
+            <div className="w-[1px] h-8 bg-white/10" />
+            <div className="flex flex-col items-center">
+              <span className="text-[9px] font-bold text-slate-400 uppercase">{t.wicket || 'Wicket'}</span>
+              <span className="text-2xl font-black font-mono text-red-400">
+                {celebration.overData?.wickets}
+              </span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return <UserMinus size={56} className="text-red-500" />;
+  };
+
+  const getMainTitle = (): string => {
+    switch (celebration.type) {
+      case 'four':
+        return t.celebrationFour;
+      case 'six':
+        return t.celebrationSix;
+      case 'wicket':
+        return t.celebrationWicket;
+      case 'hat_trick':
+        return lang === 'bn' ? 'হ্যাটট্রিক!' : 'HAT-TRICK!';
+      case 'five_wickets':
+        return lang === 'bn' ? '৫ উইকেট!' : '5 WICKETS!';
+      case 'ten_wickets':
+        return lang === 'bn' ? '১০ উইকেট · অল-আউট!' : '10 WICKETS!';
+      case 'milestone_runs':
+        return getMilestoneHeadline(
+          celebration.milestoneRuns || 50,
+          celebration.milestoneScope,
+          lang
+        );
+      case 'over':
+        return celebration.overData?.runs === 0 ? t.maidenOver || 'MAIDEN OVER' : '';
+      default:
+        return '';
+    }
+  };
+
+  const getHeaderKicker = (): string => {
+    switch (celebration.type) {
+      case 'four':
+        return lang === 'bn' ? 'বাউন্ডারি' : 'BOUNDARY';
+      case 'six':
+        return lang === 'bn' ? 'ম্যাক্সিমাম' : 'MAXIMUM';
+      case 'wicket':
+        return lang === 'bn' ? 'উইকেটের পতন' : 'WICKET FALLS';
+      case 'hat_trick':
+        return lang === 'bn' ? 'ঐতিহাসিক বোলিং' : 'TRIPLE STRIKE';
+      case 'five_wickets':
+        return lang === 'bn' ? 'বোলিং মাইলস্টোন' : 'FIVE-WICKET MILESTONE';
+      case 'ten_wickets':
+        return lang === 'bn' ? 'ইনিংস সমাপ্তি' : 'INNINGS ALL OUT';
+      case 'milestone_runs':
+        return celebration.milestoneScope === 'player'
+          ? lang === 'bn'
+            ? 'ব্যাটিং মাইলস্টোন'
+            : 'BATTER MILESTONE'
+          : lang === 'bn'
+            ? 'দলীয় মাইলস্টোন'
+            : 'TEAM MILESTONE';
+      default:
+        return 'MATCH EVENT';
+    }
+  };
+
+  const mainTitle = getMainTitle();
+
+  return (
+    <AnimatePresence>
+      {isActive && (
+        <motion.div
+          key={celebration.eventKey || `${celebration.type}-${celebration.milestoneRuns || ''}`}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2 }}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/65 backdrop-blur-md p-4 overflow-hidden pointer-events-none select-none"
+        >
+          {/* Ambient radial glow */}
+          <motion.div
+            initial={{ scale: 0.4, opacity: 0 }}
+            animate={{ scale: [0.8, 1.25, 1.05], opacity: [0.35, 0.7, 0.45] }}
+            transition={{ duration: 1.6, repeat: Infinity, repeatType: 'reverse' }}
+            className={cn(
+              'absolute w-72 h-72 md:w-96 md:h-96 rounded-full blur-3xl opacity-40',
+              theme.accentBg
+            )}
+          />
+
+          {/* Main Broadcast Card */}
+          <motion.div
+            initial={
+              celebration.type === 'over'
+                ? { y: 80, opacity: 0 }
+                : { scale: 0.55, y: 60, opacity: 0 }
+            }
+            animate={{ scale: 1, y: 0, opacity: 1 }}
+            exit={{ scale: 1.15, opacity: 0 }}
+            transition={{ type: 'spring', stiffness: 260, damping: 20 }}
+            className={cn(
+              'relative w-full max-w-md rounded-3xl bg-slate-900/95 border px-6 py-7 flex flex-col items-center gap-4 text-center',
+              theme.cardBorder,
+              theme.glowColor
+            )}
+          >
+            {/* Interactive close affordance */}
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Dismiss'}
+              className="pointer-events-auto absolute top-3 right-3 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+
+            {/* Header Kicker */}
+            <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.25em] text-slate-300">
+              {celebration.type === 'hat_trick' || celebration.type === 'six' ? (
+                <Flame size={14} className="text-amber-400" />
+              ) : null}
+              <span>{getHeaderKicker()}</span>
+            </div>
+
+            {/* Central Visual Frame */}
+            <motion.div
+              initial={{ scale: 0.75, rotate: -6 }}
+              animate={{ scale: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 280, damping: 18, delay: 0.08 }}
+              className={cn(
+                'relative w-44 h-40 md:w-52 md:h-44 rounded-3xl bg-slate-950/75 border-2 flex items-center justify-center overflow-hidden',
+                theme.ringBorder
+              )}
+            >
+              {renderHeroVisual()}
+
+              {/* Orbiting Sparks */}
+              {[0, 1, 2, 3].map(idx => (
+                <motion.div
+                  key={`orbit-${idx}`}
+                  animate={{ rotate: 360 }}
+                  transition={{ duration: 3.2, repeat: Infinity, ease: 'linear', delay: idx * 0.35 }}
+                  className="absolute inset-2 pointer-events-none"
+                >
+                  <div
+                    className={cn(
+                      'w-1.5 h-1.5 rounded-full mx-auto',
+                      theme.particleColor
+                    )}
+                  />
+                </motion.div>
+              ))}
+            </motion.div>
+
+            {/* Primary Title */}
+            {mainTitle && (
+              <motion.div
+                initial={{ y: 14, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                transition={{ delay: 0.14 }}
+                className={cn(
+                  'text-4xl sm:text-5xl md:text-6xl font-black italic tracking-tight leading-none bg-clip-text text-transparent bg-gradient-to-b drop-shadow-[0_8px_20px_rgba(0,0,0,0.65)]',
+                  theme.gradientText
+                )}
+              >
+                {mainTitle}
+              </motion.div>
+            )}
+
+            {/* Wicket dismissal type */}
+            {celebration.wicketType &&
+              (celebration.type === 'wicket' ||
+                celebration.type === 'hat_trick' ||
+                celebration.type === 'five_wickets' ||
+                celebration.type === 'ten_wickets') && (
+                <motion.div
+                  initial={{ scale: 0.9, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={{ delay: 0.2 }}
+                  className={cn(
+                    'px-4 py-1.5 rounded-xl border text-sm md:text-base font-black uppercase tracking-wider',
+                    theme.chipBg
+                  )}
+                >
+                  {celebration.wicketType}
+                </motion.div>
+              )}
+
+            {/* Player / Team / Score Context */}
+            {(celebration.subLabel || celebration.playerName || celebration.totalScore) && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.22 }}
+                className="text-xs md:text-sm font-bold text-slate-200 font-mono tabular-nums tracking-wide"
+              >
+                {celebration.subLabel ||
+                  [celebration.playerName, celebration.teamName, celebration.totalScore]
+                    .filter(Boolean)
+                    .join(' • ')}
+              </motion.div>
+            )}
+          </motion.div>
+
+          {/* Confetti / Particle Burst */}
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            {Array.from({ length: 24 }, (_, i) => {
+              const angleRad = (i * 15 * Math.PI) / 180;
+              const radius = 170 + (i % 4) * 45;
+              return (
+                <motion.div
+                  key={`burst-${i}`}
+                  initial={{ x: 0, y: 0, scale: 1, opacity: 1 }}
+                  animate={{
+                    x: Math.cos(angleRad) * radius,
+                    y: Math.sin(angleRad) * radius,
+                    opacity: 0,
+                    scale: 0.2
+                  }}
+                  transition={{ duration: 1.35, ease: 'easeOut', delay: 0.08 + (i % 3) * 0.05 }}
+                  className={cn('w-2.5 h-2.5 rounded-full absolute', theme.particleColor)}
+                />
+              );
+            })}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};

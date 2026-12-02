@@ -97,7 +97,9 @@ import {
   Menu,
   Shield,
   BarChart3,
-  User
+  User,
+  CloudRain,
+  Volume2
 } from 'lucide-react';
 import { INITIAL_SPORTS_NEWS, SportsNewsArticle } from '../data/sportsNewsData';
 import { toast } from 'sonner';
@@ -141,6 +143,9 @@ import { Betjili365Tab, BetjiliFeedEvent } from './components/Betjili365Tab';
 import { PerformanceSummaryChart } from './components/PerformanceSummaryChart';
 import { WinProbabilityBar } from './components/WinProbabilityBar';
 import { PlayerProfileModal } from './components/PlayerProfileModal';
+import { DlsCalculatorModal } from './components/DlsCalculatorModal';
+import { TournamentPointsModal } from './components/TournamentPointsModal';
+import { announceCricketBallEvent, requestMatchNotificationPermission } from './lib/voiceCommentary';
 import { fetchLiveMatchDirectClient } from './lib/clientLiveMatchSync';
 import { CricketAppStateBackup, uploadBackupToGoogleDrive, getDailyBackupFileName, getTodayDateKey } from './lib/googleDrive';
 import { getCachedAccessToken, signInWithGoogle } from './lib/googleCalendar';
@@ -5329,6 +5334,24 @@ export default function App() {
   // Admin App Modal State
   const [isAdminAppOpen, setIsAdminAppOpen] = useState(false);
   const [playerProfileTarget, setPlayerProfileTarget] = useState<{ name: string; team?: string; editIdx?: number } | null>(null);
+  const [isDlsModalOpen, setIsDlsModalOpen] = useState(false);
+  const [isTournamentPointsOpen, setIsTournamentPointsOpen] = useState(false);
+  const [voiceCommentaryEnabled, setVoiceCommentaryEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('score-voice-commentary') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [soundEffectsEnabled, setSoundEffectsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('score-sound-effects');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(false);
 
   // Admin Defaults Sync from Server (Loads default matches & series, preventing empty screen upon refresh)
   const loadAdminDefaultsFromServer = useCallback(async () => {
@@ -10272,6 +10295,23 @@ export default function App() {
     // Notice: We NO LONGER hide the banner (visible: false) after 6s.
     // It will stay until the next setCelebration call on next ball input.
 
+    if (voiceCommentaryEnabled || soundEffectsEnabled || notificationsEnabled) {
+      announceCricketBallEvent({
+        runs: totalRuns,
+        isWicket,
+        wicketType: wicketTypeInput || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket),
+        isExtra: isAnyExtra,
+        extraLabel: isWide ? t.wide : (isNoBall ? t.noBall : (isBye ? t.byes : (isLegBye ? t.legByes : undefined))),
+        score: nextScore,
+        wickets: nextWickets,
+        battingTeam: match.battingTeam || match.team1 || 'Batting',
+        lang,
+        voiceEnabled: voiceCommentaryEnabled,
+        soundEnabled: soundEffectsEnabled,
+        notificationsEnabled
+      });
+    }
+
     const newEvent: BallEvent = {
       type: ballType,
       runs: totalRuns,
@@ -11722,6 +11762,56 @@ export default function App() {
             >
               <CloudLightning size={11} className="text-cyan-400" />
               <span>{lang === 'bn' ? 'Pages.dev সিঙ্ক' : 'Pages.dev Sync'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsDlsModalOpen(true)}
+              className="px-2 py-1 rounded-lg border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+              title={lang === 'bn' ? 'ডিএলএস (DLS) ক্যালকুলেটর ও পার্টনারশিপ' : 'DLS Calculator & Partnerships'}
+            >
+              <CloudRain size={11} />
+              <span>DLS</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsTournamentPointsOpen(true)}
+              className="px-2 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+              title={lang === 'bn' ? 'পয়েন্ট টেবিল ও NRR ক্যালকুলেটর' : 'Tournament Points Table & NRR'}
+            >
+              <Trophy size={11} />
+              <span>{lang === 'bn' ? 'পয়েন্ট টেবিল' : 'Standings'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                const nextVoice = !voiceCommentaryEnabled;
+                setVoiceCommentaryEnabled(nextVoice);
+                setSoundEffectsEnabled(true);
+                try {
+                  localStorage.setItem('score-voice-commentary', nextVoice ? '1' : '0');
+                  localStorage.setItem('score-sound-effects', '1');
+                } catch {}
+                if (nextVoice) {
+                  const perm = await requestMatchNotificationPermission();
+                  setNotificationsEnabled(perm === 'granted');
+                  toast.success(lang === 'bn' ? 'লাইভ ভয়েস কমেন্ট্রি ও সাউন্ড চালু হয়েছে!' : 'Live Voice Commentary & Alerts enabled!');
+                } else {
+                  toast.info(lang === 'bn' ? 'ভয়েস কমেন্ট্রি বন্ধ করা হয়েছে' : 'Voice Commentary muted');
+                }
+              }}
+              className={cn(
+                "px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer transition-colors",
+                voiceCommentaryEnabled
+                  ? "bg-emerald-600 text-white border-emerald-500"
+                  : "bg-slate-800/80 text-slate-300 border-slate-700/70 hover:text-white"
+              )}
+              title={lang === 'bn' ? 'বল-বাই-বল ভয়েস কমেন্ট্রি ও অ্যালার্ট চালু/বন্ধ করুন' : 'Toggle Live Voice Commentary & Audio Alerts'}
+            >
+              {voiceCommentaryEnabled ? <Volume2 size={11} /> : <VolumeX size={11} />}
+              <span>{lang === 'bn' ? 'ভয়েস' : 'Voice'}</span>
             </button>
 
             <button
@@ -19559,9 +19649,20 @@ export default function App() {
                   <Folder className="text-amber-500 fill-amber-500/20" size={18} />
                   {t.tournamentFolders}
                 </CardTitle>
-                <Button variant="ghost" size="icon" className="h-7 w-7 text-slate-500" onClick={() => setIsShowingTournaments(false)}>
-                  <X size={15} />
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-xs font-bold border-amber-500/40 text-amber-700 dark:text-amber-300"
+                    onClick={() => setIsTournamentPointsOpen(true)}
+                  >
+                    <Trophy size={13} className="mr-1" />
+                    <span>{lang === 'bn' ? 'পয়েন্ট টেবিল ও NRR' : 'Points Table & NRR'}</span>
+                  </Button>
+                  <Button variant="ghost" size="icon" className="h-7 w-7 text-slate-500" onClick={() => setIsShowingTournaments(false)}>
+                    <X size={15} />
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="p-4 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -20492,9 +20593,22 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-                <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setIsShowingTournaments(false)}>
-                  <X size={22} />
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    className="h-8 px-3 text-xs font-bold bg-amber-500 hover:bg-amber-600 text-slate-950 gap-1.5"
+                    onClick={() => {
+                      setIsShowingTournaments(false);
+                      setIsTournamentPointsOpen(true);
+                    }}
+                  >
+                    <Trophy size={14} />
+                    <span>{lang === 'bn' ? 'পয়েন্ট টেবিল ও NRR' : 'Points Table & NRR'}</span>
+                  </Button>
+                  <Button variant="ghost" size="icon" className="rounded-full" onClick={() => setIsShowingTournaments(false)}>
+                    <X size={22} />
+                  </Button>
+                </div>
               </div>
 
               {/* Body */}
@@ -22943,6 +23057,36 @@ export default function App() {
             ? () => onEditPlayer(playerProfileTarget.editIdx!)
             : undefined
         }
+      />
+
+      {/* DLS Par Score Calculator, Partnership & Phase Insights Modal */}
+      <DlsCalculatorModal
+        isOpen={isDlsModalOpen}
+        onClose={() => setIsDlsModalOpen(false)}
+        match={match}
+        lang={lang}
+        onApplyRevisedTarget={(newTarget) => {
+          setMatch(prev => ({ ...prev, target: newTarget }));
+          setMatches(prev => prev.map(m => m.id === match.id ? { ...m, target: newTarget } : m));
+          toast.success(
+            lang === 'bn'
+              ? `সংশোধিত DLS টার্গেট ${newTarget} সেট করা হয়েছে!`
+              : `Revised DLS Target ${newTarget} applied!`
+          );
+        }}
+      />
+
+      {/* Tournament Points Table, NRR & Leaders Modal */}
+      <TournamentPointsModal
+        isOpen={isTournamentPointsOpen}
+        onClose={() => setIsTournamentPointsOpen(false)}
+        matches={matches}
+        tournaments={tournaments}
+        lang={lang}
+        onSelectPlayer={(name, team) => {
+          setIsTournamentPointsOpen(false);
+          setPlayerProfileTarget({ name, team });
+        }}
       />
     </div>
   );

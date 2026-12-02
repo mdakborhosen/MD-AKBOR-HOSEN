@@ -1,9 +1,9 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { 
+import {
   Upload, Download, Plus, Trash2, Copy, Check, Sparkles, 
   Eye, Trophy, Pencil, RefreshCw, X, FileText, Calendar, DollarSign,
   Clock, CheckCircle2, XCircle, Activity, AlertCircle, ChevronDown,
-  Link2, Unlink, ExternalLink, Target, Zap, Search, Loader2, Cloud
+  Link2, Unlink, ExternalLink, Target, Zap, Search, Loader2, Cloud, BarChart3
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { toPng } from 'html-to-image';
@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { BetSlipData, BetEvent, EventStatus, SavedSlipCard, BetRuleType } from '../types/betslip';
 import { MatchState, getShortTeamName } from '../types';
 import { Barcode } from './Barcode';
+import { BetSlipAnalyticsPanel } from './BetSlipAnalyticsPanel';
 import { convertPdfToImageAndText } from '../lib/pdfParser';
 import {
   DEFAULT_SLIP_1,
@@ -102,6 +103,7 @@ export const BetSlipStudio: React.FC<BetSlipStudioProps> = ({
   const setActiveCardId = setExternalActiveCardId ?? setInternalActiveCardId;
 
   const [activeMode, setActiveMode] = useState<'preview' | 'edit'>('preview');
+  const [showRoiAnalytics, setShowRoiAnalytics] = useState(false);
   const [addingLinkForEventId, setAddingLinkForEventId] = useState<string | null>(null);
   const [eventLinkInputVal, setEventLinkInputVal] = useState<string>('');
   const [searchingLinkEventIds, setSearchingLinkEventIds] = useState<Record<string, boolean>>({});
@@ -1356,8 +1358,31 @@ export const BetSlipStudio: React.FC<BetSlipStudioProps> = ({
               )}
             </div>
           )}
+
+          {/* Bet Slip ROI & P&L Analytics Toggle */}
+          <button
+            type="button"
+            onClick={() => setShowRoiAnalytics(prev => !prev)}
+            className={`px-3 py-2 rounded-2xl text-[11px] font-bold flex items-center gap-1.5 border shrink-0 transition-all cursor-pointer ${
+              showRoiAnalytics
+                ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                : 'bg-slate-900/90 text-indigo-300 border-indigo-500/40 hover:bg-slate-800'
+            }`}
+            title={lang === 'bn' ? 'বেট স্লিপের মোট লাভ-ক্ষতি ও ROI দেখুন' : 'View Bet Slip P&L and ROI Dashboard'}
+          >
+            <BarChart3 size={13} />
+            <span>{lang === 'bn' ? 'ROI ও লাভ-ক্ষতি' : 'ROI & P&L'}</span>
+          </button>
         </div>
       </div>
+
+      {showRoiAnalytics && (
+        <BetSlipAnalyticsPanel
+          savedCards={savedCards}
+          lang={lang}
+          onClose={() => setShowRoiAnalytics(false)}
+        />
+      )}
 
       {/* 1.5 AUTOMATIC MERGED BET SLIP MATCHES LIVE LINK-UP CARDS (Only shown in Standalone Bet Slip tab so it's not duplicated in Merged Mode) */}
       {!compactMergedMode && (

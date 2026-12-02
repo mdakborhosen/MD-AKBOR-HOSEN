@@ -38,11 +38,11 @@ export const BallNumberWordLogo: React.FC<BallNumberWordLogoProps> = ({
   const effectiveToken = (rawLabel || valKey).trim();
   const numVal = typeof value === 'number' ? value : (/^\d+$/.test(valKey) ? parseInt(valKey, 10) : NaN);
 
-  // Detect wicket notation: C, B, LBW, R, R+1, R+2..., W, W+1..., Caught, Bowled, Run Out, etc.
+  // Detect wicket notation: C, B, LBW, R/RO, R+1/RO+1..., ST, HW, RET, W, W+1..., Caught, Bowled, Run Out, etc.
   // Note: 1b, 2b, 3b (byes) start with a digit so they are NOT matched as 'B' (Bowled).
   if (
-    /^(?:W|C|B|LBW|R|ST|HW)(?:\+\d+)?$/i.test(effectiveToken) ||
-    /^(?:caught|bowled|lbw|leg\s*bye\s*wicket|run\s*out|stumped|hit\s*wicket|wicket|wickets|out)(?:\s*\+\s*\d+)?$/i.test(effectiveToken) ||
+    /^(?:W|C|B|LBW|R|RO|ST|HW|RET|WD\+W|NB\+W)(?:\+\d+)?$/i.test(effectiveToken) ||
+    /^(?:caught|bowled|lbw|leg\s*bye\s*wicket|run\s*out|stumped|hit\s*wicket|retired\s*(?:out|hurt)|wicket|wickets|out)(?:\s*\+\s*\d+)?$/i.test(effectiveToken) ||
     (valKey.toLowerCase().includes('w') && !valKey.toLowerCase().includes('wd') && (isNaN(numVal) || numVal === 0))
   ) {
     isWicket = true;

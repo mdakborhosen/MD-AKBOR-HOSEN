@@ -516,7 +516,24 @@ function advanceDemoMatch(key: string) {
     m.statusText = `${m.battingTeam} need ${runsRemaining} runs in ${remainingBalls} balls`;
   }
 
-  return { ...m, totalBalls, lastBallSymbol: ballSymbol };
+  let demoLiveBowlerStats: any = undefined;
+  if (m.bowler && typeof m.bowler === "object") {
+    const bwOv = String(m.bowler.overs || "0.0");
+    const [bwOw, bwOb] = bwOv.split(".");
+    const bwBalls = (parseInt(bwOw || "0", 10) || 0) * 6 + (parseInt(bwOb || "0", 10) || 0);
+    const bwRuns = Number(m.bowler.runs || 0);
+    const bwEcon = bwBalls > 0 ? (bwRuns / (bwBalls / 6)).toFixed(2) : "0.00";
+    demoLiveBowlerStats = {
+      name: m.bowler.name || "Bowler",
+      overs: bwOv,
+      runs: bwRuns,
+      wickets: Number(m.bowler.wickets || 0),
+      maidens: Number(m.bowler.maidens || 0),
+      economy: bwEcon
+    };
+  }
+
+  return { ...m, totalBalls, lastBallSymbol: ballSymbol, liveBowlerStats: demoLiveBowlerStats };
 }
 
 function getAiClient(): GoogleGenAI | null {
@@ -3059,7 +3076,16 @@ async function parseLiveCricketUrlCore(
         { name: `${team1Name} Batter 2`, runs: Math.max(8, Math.floor(nextScore * 0.28)), balls: Math.max(8, Math.floor(nextBalls * 0.32)), fours: 3, sixes: 1 }
       ],
       bowler: `${team2Name} Bowler`,
-      liveBowlerStats: { name: `${team2Name} Bowler`, overs: `${Math.min(3, nextOvers)}.${nextBallsInOver}`, runs: 26, wickets: Math.min(2, nextWickets) },
+      liveBowlerStats: {
+        name: `${team2Name} Bowler`,
+        overs: `${Math.min(3, nextOvers)}.${nextBallsInOver}`,
+        runs: 26,
+        wickets: Math.min(2, nextWickets),
+        maidens: 0,
+        economy: ((Math.min(3, nextOvers) * 6 + nextBallsInOver) > 0
+          ? (26 / ((Math.min(3, nextOvers) * 6 + nextBallsInOver) / 6)).toFixed(2)
+          : "0.00")
+      },
       isUpcoming: isUpcUrl,
       lastUpdated: new Date().toLocaleTimeString()
     };
@@ -4032,18 +4058,22 @@ async function parseLiveCricketUrlCore(
     }
 
     // Align crexTeam1Fkey and crexTeam2Fkey with URL/header team1 and team2 so innings changes never flip team1/team2 order
+    let matchedT1Fkey = "";
+    let matchedT2Fkey = "";
     for (const [tKey, tInfo] of Object.entries(teamMap)) {
       const matched =
         matchCricketTeamToken(tInfo.short, team1, team2) ||
         matchCricketTeamToken(tInfo.name, team1, team2);
       if (matched) {
-        if (matched.toLowerCase() === team1.toLowerCase() && !crexTeam1Fkey) {
-          crexTeam1Fkey = tKey;
-        } else if (matched.toLowerCase() === team2.toLowerCase() && !crexTeam2Fkey) {
-          crexTeam2Fkey = tKey;
+        if (matched.toLowerCase() === team1.toLowerCase() && !matchedT1Fkey) {
+          matchedT1Fkey = tKey;
+        } else if (matched.toLowerCase() === team2.toLowerCase() && !matchedT2Fkey) {
+          matchedT2Fkey = tKey;
         }
       }
     }
+    if (matchedT1Fkey) crexTeam1Fkey = matchedT1Fkey;
+    if (matchedT2Fkey) crexTeam2Fkey = matchedT2Fkey;
 
     if ((!crexTeam1Fkey || !crexTeam2Fkey) && sv3 && typeof sv3.a === "string" && sv3.a.includes(".")) {
       const aParts = sv3.a.split(".").map((x: string) => x.replace(/^t_/, "").trim()).filter(Boolean);
@@ -4066,6 +4096,12 @@ async function parseLiveCricketUrlCore(
       team2 = teamMap[crexTeam2Fkey].short;
     }
 
+    const lookupPlayerName = (rawId: string): string => {
+      const k = String(rawId || "").replace(/^p_/, "").trim();
+      if (!k) return "";
+      return playerMap[k] || playerMap[k.toUpperCase()] || playerMap[k.toLowerCase()] || "";
+    };
+
     let onCreaseIds: string[] = [];
     let strikeBatterId = "";
     let crexBowlerId = "";
@@ -4075,7 +4111,7 @@ async function parseLiveCricketUrlCore(
 
     const normalizeCricketBallToken = (rawTok: string, wicketMethodHint = ""): string => {
       const t = (rawTok || "").replace(/<[^>]*>?/g, "").trim();
-      if (!t) return "";
+      if (!t || /^(?:\||over|ov)$/i.test(t)) return "";
       if (/^(?:ball|ball\s*start|ball\s*in\s*air|bowling|bowler\s*running|in\s*air)$/i.test(t)) return "Ball";
       if (/^(?:0|•|\.|dot|dot\s*ball|0\s*runs?|no\s*run)$/i.test(t)) return "0";
       const runM = t.match(/^([1-6])(?:\s*runs?)?$/i);
@@ -4083,12 +4119,20 @@ async function parseLiveCricketUrlCore(
       if (/^four$/i.test(t)) return "4";
       if (/^six$/i.test(t)) return "6";
 
+      // Wide/NoBall + Wicket (e.g. WD+W, W+WD, NB+W, WD1W)
+      if (/^(?:wd|wide)(?:\s*\+\s*|\s*)(?:w|wkt|wicket|out)$/i.test(t) || /^(?:w|wkt)(?:\s*\+\s*|\s*)(?:wd|wide)$/i.test(t)) {
+        return "WD+W";
+      }
+      if (/^(?:nb|no\s*ball)(?:\s*\+\s*|\s*)(?:w|wkt|wicket|out)$/i.test(t) || /^(?:w|wkt)(?:\s*\+\s*|\s*)(?:nb|no\s*ball)$/i.test(t)) {
+        return "NB+W";
+      }
+
       // No Ball: NB, NB+1 .. NB+6, 1nb, nb6, etc.
       if (/^(?:nb|no\s*ball|0\s*nb|nb\s*\+?\s*0)$/i.test(t)) return "NB";
       const nbM = t.match(/^(?:(\d+)\s*(?:nb|no\s*ball)|(?:nb|no\s*ball)\s*\+?\s*(\d+))$/i);
       if (nbM) {
         const extraRuns = parseInt(nbM[1] || nbM[2] || "0", 10);
-        // Note: in CREX overinfo, "nb" is 1 total run, "2nb" or "nb+1" or "7nb" (1+6) can appear; if extraRuns === 7, it's NB+6; if extraRuns === 5, NB+4
+        // In CREX overinfo, "nb" is 1 total run, "2nb" or "nb+1" or "7nb" (1+6) can appear; if extraRuns === 7, it's NB+6; if extraRuns === 5, NB+4
         if (extraRuns === 7) return "NB+6";
         if (extraRuns > 0) return `NB+${extraRuns}`;
         return "NB";
@@ -4112,23 +4156,42 @@ async function parseLiveCricketUrlCore(
         return r > 1 ? `Leg Bye ${r}` : "Leg Bye";
       }
 
-      // Bye: Bye, Bye 2, Bye 3, Bye 4 (1b, 2b, 4b, by2, by4, etc.)
-      if (/^(?:b|by|bye|byes|1\s*b|1\s*by|by\s*\+?\s*1|b\s*\+?\s*1|bye\s*1)$/i.test(t)) return "Bye";
-      const byeM = t.match(/^(?:(\d+)\s*(?:b|by|bye|byes)|(?:b|by|bye|byes)\s*\+?\s*(\d+))$/i);
+      // Bye: NEVER match bare "b" / "B" (that means Bowled!). Only match explicit "by"/"bye"/"byes" or "1b"/"b2"/etc.
+      if (/^(?:by|bye|byes|1\s*b|1\s*by|b\s*1|by\s*\+?\s*1|b\s*\+?\s*1|bye\s*1)$/i.test(t)) return "Bye";
+      const byeM = t.match(/^(?:(\d+)\s*(?:b|by|bye|byes)|(?:by|bye|byes)\s*\+?\s*(\d+)|b\s*\+\s*(\d+)|b([1-9]\d*))$/i);
       if (byeM) {
-        const r = parseInt(byeM[1] || byeM[2] || "1", 10);
+        const r = parseInt(byeM[1] || byeM[2] || byeM[3] || byeM[4] || "1", 10);
         return r > 1 ? `Bye ${r}` : "Bye";
       }
 
-      // Wickets & Specific Dismissal Types
+      // Specific Dismissal Types (with optional +runs)
+      const specWktM = t.match(/^(caught(?:\s*&\s*bowled)?|c\s*&\s*b|c|bowled|b|lbw|run\s*out|ro|stumped|st|hit\s*wicket|hw|retired\s*(?:out|hurt))(?:\s*(?:\+|,|\s)\s*(\d+))?$/i);
+      if (specWktM) {
+        const rawKind = specWktM[1].toLowerCase().replace(/\s+/g, " ").trim();
+        const extraR = parseInt(specWktM[2] || "0", 10) || 0;
+        let label = "Wickets";
+        if (rawKind === "c" || rawKind.startsWith("caught") || rawKind === "c & b") label = "Caught";
+        else if (rawKind === "b" || rawKind === "bowled") label = "Bowled";
+        else if (rawKind === "lbw") label = "LBW";
+        else if (rawKind === "ro" || rawKind === "run out") label = "Run Out";
+        else if (rawKind === "st" || rawKind === "stumped") label = "Stumped";
+        else if (rawKind === "hw" || rawKind === "hit wicket") label = "Hit Wicket";
+        else if (rawKind.startsWith("retired")) label = "Retired Out";
+        return extraR > 0 ? `${label}+${extraR}` : label;
+      }
       if (/^caught\b/i.test(t)) return "Caught";
       if (/^bowled\b/i.test(t)) return "Bowled";
       if (/^lbw\b/i.test(t)) return "LBW";
       if (/^run\s*out\b/i.test(t)) return "Run Out";
       if (/^stumped\b/i.test(t)) return "Stumped";
       if (/^hit\s*wicket\b/i.test(t)) return "Hit Wicket";
-      if (/^(?:w|wkt|wicket|wickets|out)$/i.test(t)) {
-        return wicketMethodHint || "Wickets";
+
+      // Generic Wicket with optional runs: W, W+1, W1, 1W, W-1, W,1, Wkt, Out
+      const wktRunM = t.match(/^(?:(?:w|wkt|wicket|wickets|out)(?:\s*(?:\+|-|,)?\s*(\d+))?|(\d+)\s*(?:w|wkt|wicket))$/i);
+      if (wktRunM) {
+        const r = parseInt(wktRunM[1] || wktRunM[2] || "0", 10) || 0;
+        const base = wicketMethodHint || "W";
+        return r > 0 ? `${base}+${r}` : base;
       }
       return t;
     };
@@ -4168,39 +4231,62 @@ async function parseLiveCricketUrlCore(
         else if (outCode === "6") sv3LastWicketMethod = "Hit Wicket";
       }
 
-      // Extract recent balls from sv3.lastovers (extract last 2 full overs including all extras!)
+      // Extract recent balls from sv3.lastovers (extract last 2 full overs chronologically; only apply sv3LastWicketMethod to the final ball!)
       if (Array.isArray(sv3.lastovers) && sv3.lastovers.length > 0) {
-        const recentOversList = sv3.lastovers.slice(-2);
-        const collectedBalls: string[] = [];
-        for (let i = 0; i < recentOversList.length; i++) {
-          const overObj = recentOversList[i];
-          if (overObj && Array.isArray(overObj.overinfo) && overObj.overinfo.length > 0) {
-            const rawOverBalls = overObj.overinfo.map((x: any) => String(x || "").trim()).filter(Boolean);
+        const parsedOversRaw = sv3.lastovers
+          .map((overObj: any) => {
+            if (!overObj || !Array.isArray(overObj.overinfo) || overObj.overinfo.length === 0) return null;
+            const rawNum = typeof overObj.overnum === "number" ? overObj.overnum
+              : typeof overObj.over === "number" ? overObj.over
+              : typeof overObj.ov === "number" ? overObj.ov
+              : typeof overObj.o === "number" ? overObj.o
+              : (!isNaN(Number(overObj.overnum)) ? Number(overObj.overnum) : undefined);
+            const rawBalls = overObj.overinfo
+              .map((x: any) => String(x || "").trim())
+              .filter((x: string) => x && !/^(?:\||over|ov)$/i.test(x));
+            if (rawBalls.length === 0) return null;
+            return { overNumber: rawNum, rawBalls };
+          })
+          .filter(Boolean) as Array<{ overNumber?: number; rawBalls: string[] }>;
+
+        // Sort chronologically if numeric overNumber exists
+        if (parsedOversRaw.length >= 2 && parsedOversRaw.every(o => typeof o.overNumber === "number")) {
+          parsedOversRaw.sort((a, b) => (a.overNumber || 0) - (b.overNumber || 0));
+        }
+
+        const recentOversList = parsedOversRaw.slice(-2);
+        const isFreshInningsZero =
+          typeof sv3.over1 === "string" &&
+          /^0\.0$/.test(sv3.over1.trim()) &&
+          recentOversList.some(o => typeof o.overNumber === "number" && o.overNumber > 2);
+
+        if (!isFreshInningsZero) {
+          const collectedBalls: string[] = [];
+          for (let i = 0; i < recentOversList.length; i++) {
+            const overEntry = recentOversList[i];
+            const isNewestOver = i === recentOversList.length - 1;
             const thisOverBalls: string[] = [];
-            for (const rbTok of rawOverBalls) {
-              const norm = normalizeCricketBallToken(rbTok, sv3LastWicketMethod);
+            for (let rbIdx = 0; rbIdx < overEntry.rawBalls.length; rbIdx++) {
+              const rbTok = overEntry.rawBalls[rbIdx];
+              const isFinalBall = isNewestOver && rbIdx === overEntry.rawBalls.length - 1;
+              const norm = normalizeCricketBallToken(rbTok, isFinalBall ? sv3LastWicketMethod : "");
               if (norm) {
                 thisOverBalls.push(norm);
                 collectedBalls.push(norm);
               }
             }
             if (thisOverBalls.length > 0) {
-              const rawNum = typeof overObj.overnum === "number" ? overObj.overnum
-                : typeof overObj.over === "number" ? overObj.over
-                : typeof overObj.ov === "number" ? overObj.ov
-                : typeof overObj.o === "number" ? overObj.o
-                : undefined;
               recentOversListStructured.push({
-                overNumber: rawNum,
+                overNumber: overEntry.overNumber,
                 balls: thisOverBalls
               });
             }
           }
-        }
-        if (collectedBalls.length > 0) {
-          sv3LastBallToken = collectedBalls[collectedBalls.length - 1];
-          recentBalls.length = 0;
-          recentBalls.push(...collectedBalls);
+          if (collectedBalls.length > 0) {
+            sv3LastBallToken = collectedBalls[collectedBalls.length - 1];
+            recentBalls.length = 0;
+            recentBalls.push(...collectedBalls);
+          }
         }
       }
 
@@ -4301,7 +4387,7 @@ async function parseLiveCricketUrlCore(
       const beforeSlash = String(raw || "").split("/")[0] || "";
       const parts = beforeSlash.split(".");
       const pId = (parts[0] || "").replace(/^p_/, "").replace(/\*/g, "").trim();
-      const mappedName = playerMap[pId];
+      const mappedName = lookupPlayerName(pId);
       const name = mappedName || pId || "Bowler";
       const isRawUnmappedCode = !mappedName && /^[A-Z0-9]{1,4}$/i.test(pId);
       const runsVal = parseInt(parts[1] || "0", 10) || 0;
@@ -4329,8 +4415,8 @@ async function parseLiveCricketUrlCore(
     const decodeCrexBatter = (raw: string) => {
       const beforeSlash = String(raw || "").split("/")[0] || "";
       const parts = beforeSlash.split(".");
-      const pId = (parts[0] || "").replace(/\*/g, "").trim();
-      const mappedName = playerMap[pId];
+      const pId = (parts[0] || "").replace(/^p_/, "").replace(/\*/g, "").trim();
+      const mappedName = lookupPlayerName(pId);
       const name = mappedName || pId || "Player";
       const isRawUnmappedCode = !mappedName && /^[A-Z0-9]{1,4}$/i.test(pId);
       if (parts.length <= 1) {
@@ -4350,7 +4436,8 @@ async function parseLiveCricketUrlCore(
       const ballsVal = parseInt(parts[2], 10) || 0;
       const foursVal = parseInt(parts[3], 10) || 0;
       const sixesVal = parseInt(parts[4], 10) || 0;
-      if (parts.length <= 5) {
+      const outCode = (parts[7] || "").trim();
+      if (parts.length <= 5 || !outCode || outCode === "0") {
         return {
           pId,
           name,
@@ -4364,15 +4451,14 @@ async function parseLiveCricketUrlCore(
           wicketType: "not out"
         };
       }
-      const outCode = parts[7];
-      const bowlerName = parts[8] ? (playerMap[parts[8]] || parts[8]) : "";
-      const fielderName = parts[9] ? (playerMap[parts[9]] || parts[9]) : "";
+      const bowlerName = parts[8] ? (lookupPlayerName(parts[8]) || parts[8]) : "";
+      const fielderName = parts[9] ? (lookupPlayerName(parts[9]) || parts[9]) : "";
       let wicketType = "out";
       if (outCode === "1") wicketType = bowlerName ? `b ${bowlerName}` : "bowled";
       else if (outCode === "2") {
         if (fielderName && bowlerName && fielderName === bowlerName) wicketType = `c & b ${bowlerName}`;
         else if (fielderName && bowlerName) wicketType = `c ${fielderName} b ${bowlerName}`;
-        else if (bowlerName) wicketType = `c b ${bowlerName}`;
+        else if (bowlerName) wicketType = `caught b ${bowlerName}`;
         else wicketType = "caught";
       } else if (outCode === "3") wicketType = bowlerName ? `lbw b ${bowlerName}` : "lbw";
       else if (outCode === "4") wicketType = fielderName ? `run out (${fielderName})` : (bowlerName ? `run out (${bowlerName})` : "run out");
@@ -4434,8 +4520,8 @@ async function parseLiveCricketUrlCore(
         if (Array.isArray(inn.f)) {
           for (const yIdRaw of inn.f) {
             const yId = String(yIdRaw || "").replace(/^p_/, "").trim();
-            if (!yId || !playerMap[yId]) continue;
-            const yName = playerMap[yId];
+            const yName = yId ? lookupPlayerName(yId) : "";
+            if (!yId || !yName) continue;
             if (!decodedBatters.some((x: any) => x.pId === yId || x.name === yName)) {
               decodedBatters.push({
                 pId: yId,
@@ -4597,7 +4683,7 @@ async function parseLiveCricketUrlCore(
         const syncSv3Batter = (pIdRaw: any, nameFallback: any, rRaw: any, bRaw: any, f4Raw: any, s6Raw: any) => {
           const pId = String(pIdRaw || "").replace(/^p_/, "").trim();
           if (!pId && !nameFallback) return;
-          const bName = playerMap[pId] || String(nameFallback || pId).trim();
+          const bName = lookupPlayerName(pId) || String(nameFallback || pId).trim();
           const rVal = parseInt(String(rRaw ?? "0").replace(/\D/g, ""), 10) || 0;
           const bVal = parseInt(String(bRaw ?? "0").replace(/\D/g, ""), 10) || 0;
           const f4Val = parseInt(String(f4Raw ?? "0").replace(/\D/g, ""), 10) || 0;
@@ -4605,7 +4691,7 @@ async function parseLiveCricketUrlCore(
           const existingIdx = activeInn.decodedBatters.findIndex((x: any) => (pId && x.pId === pId) || x.name.toLowerCase() === bName.toLowerCase());
           if (existingIdx !== -1) {
             const cur = activeInn.decodedBatters[existingIdx];
-            if (bVal >= cur.balls || rVal >= cur.runs || cur.yetToBat) {
+            if (!cur.isOut && (bVal >= cur.balls || rVal >= cur.runs || cur.yetToBat)) {
               activeInn.decodedBatters[existingIdx] = {
                 ...cur,
                 name: bName,
@@ -4641,7 +4727,7 @@ async function parseLiveCricketUrlCore(
         }
         activeInn.cleanStats = activeInn.decodedBatters.map(({ pId: _pId, isRawUnmappedCode: _raw, ...rest }: any) => rest);
 
-        // Sync live bowler from sv3 (bwr: "1-11", bover: "1.4", beco: "6.60")
+        // Sync live bowler from sv3 (bwr: "1-11", bover: "1.4") — compute exact match economy from runs & overs
         if ((sv3.bowler_full_name || sv3.bname) && typeof sv3.bwr === "string" && sv3.bwr.includes("-")) {
           const bwName = String(sv3.bowler_full_name || sv3.bname).trim();
           const bwId = String(sv3.b || "").split(".")[0].replace(/^p_/, "").trim();
@@ -4651,7 +4737,7 @@ async function parseLiveCricketUrlCore(
           const ovStr = String(sv3.bover || "0.0").replace(/[()]/g, "").trim();
           const [bwOw, bwOb] = ovStr.split(".");
           const bwBalls = (parseInt(bwOw || "0", 10) || 0) * bpo + (parseInt(bwOb || "0", 10) || 0);
-          const econStr = String(sv3.beco || (bwBalls > 0 ? (rVal / (bwBalls / bpo)).toFixed(2) : "0.00"));
+          const econStr = bwBalls > 0 ? (rVal / (bwBalls / bpo)).toFixed(2) : String(sv3.beco || "0.00");
           const existingBwIdx = activeInn.decodedBowlers.findIndex((x: any) => (bwId && x.pId === bwId) || x.name.toLowerCase() === bwName.toLowerCase());
           if (existingBwIdx !== -1) {
             activeInn.decodedBowlers[existingBwIdx] = {
@@ -4763,27 +4849,33 @@ async function parseLiveCricketUrlCore(
           .map((bObj: any, bIdx: number) => ({ ...bObj, bIdx }))
           .filter((bObj: any) => !bObj.isOut && !bObj.yetToBat);
 
-        if (onCreaseIds.length > 0) {
-          const b1NameFallback = String(sv3?.player_full_name1 || sv3?.pname1 || playerMap[onCreaseIds[0]] || "").trim().toLowerCase();
-          const b2NameFallback = onCreaseIds[1] ? String(sv3?.player_full_name2 || sv3?.pname2 || playerMap[onCreaseIds[1]] || "").trim().toLowerCase() : "";
+        const b1IdCand = onCreaseIds[0] || "";
+        const b2IdCand = onCreaseIds[1] || "";
+        const b1NameFallback = String(sv3?.player_full_name1 || sv3?.pname1 || lookupPlayerName(b1IdCand) || "").trim().toLowerCase();
+        const b2NameFallback = String(sv3?.player_full_name2 || sv3?.pname2 || lookupPlayerName(b2IdCand) || "").trim().toLowerCase();
+
+        if (b1IdCand || b1NameFallback) {
           const idx1 = activeInn.decodedBatters.findIndex(
-            (bObj: any) => !bObj.isOut && (bObj.pId === onCreaseIds[0] || (b1NameFallback && bObj.name.toLowerCase() === b1NameFallback))
+            (bObj: any) => !bObj.isOut && ((b1IdCand && bObj.pId === b1IdCand) || (b1NameFallback && bObj.name.toLowerCase() === b1NameFallback))
           );
-          const idx2 = onCreaseIds[1]
-            ? activeInn.decodedBatters.findIndex(
-                (bObj: any, i: number) => i !== idx1 && !bObj.isOut && (bObj.pId === onCreaseIds[1] || (b2NameFallback && bObj.name.toLowerCase() === b2NameFallback))
-              )
-            : -1;
           if (idx1 !== -1) activeBatsman1Idx = idx1;
+        }
+        if (b2IdCand || b2NameFallback) {
+          const idx2 = activeInn.decodedBatters.findIndex(
+            (bObj: any, i: number) => i !== activeBatsman1Idx && !bObj.isOut && ((b2IdCand && bObj.pId === b2IdCand) || (b2NameFallback && bObj.name.toLowerCase() === b2NameFallback))
+          );
           if (idx2 !== -1) activeBatsman2Idx = idx2;
         }
         if (activeBatsman1Idx === undefined && notOutBatters[0]) activeBatsman1Idx = notOutBatters[0].bIdx;
-        if (activeBatsman2Idx === undefined && notOutBatters[1]) activeBatsman2Idx = notOutBatters[1].bIdx;
+        if (activeBatsman2Idx === undefined) {
+          const fallback2 = notOutBatters.find((nb: any) => nb.bIdx !== activeBatsman1Idx);
+          if (fallback2) activeBatsman2Idx = fallback2.bIdx;
+        }
 
         if (strikeBatterId) {
           const b1Obj = activeBatsman1Idx !== undefined ? activeInn.decodedBatters[activeBatsman1Idx] : undefined;
           const b2Obj = activeBatsman2Idx !== undefined ? activeInn.decodedBatters[activeBatsman2Idx] : undefined;
-          const strikeName = (playerMap[strikeBatterId] || "").toLowerCase();
+          const strikeName = lookupPlayerName(strikeBatterId).toLowerCase();
           if (b2Obj && (strikeBatterId === b2Obj.pId || (strikeName && b2Obj.name.toLowerCase() === strikeName))) {
             onStrikeIdx = 1;
           } else if (b1Obj && (strikeBatterId === b1Obj.pId || (strikeName && b1Obj.name.toLowerCase() === strikeName))) {
@@ -4898,7 +4990,9 @@ async function parseLiveCricketUrlCore(
         const wVal = parseInt(wStr, 10) || 0;
         const rVal = parseInt(rStr, 10) || 0;
         const ovStr = String(sv3.bover || "0.0").replace(/[()]/g, "").trim();
-        const econStr = String(sv3.beco || "0.00");
+        const [bwOw, bwOb] = ovStr.split(".");
+        const bwBalls = (parseInt(bwOw || "0", 10) || 0) * bpo + (parseInt(bwOb || "0", 10) || 0);
+        const econStr = bwBalls > 0 ? (rVal / (bwBalls / bpo)).toFixed(2) : String(sv3.beco || "0.00");
         bowler = bwName;
         liveBowlerStats = { name: bwName, wickets: wVal, runs: rVal, overs: ovStr, maidens: 0, economy: econStr };
       }

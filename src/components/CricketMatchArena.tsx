@@ -341,56 +341,80 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const team1Data = getTeamPlayersStats(1);
   const team2Data = getTeamPlayersStats(2);
 
-  const getTeamBowlingStats = (teamNum: 1 | 2): BowlerStats[] => {
-    const dedicatedBowlers = (teamNum === 1 ? match.team1BowlingStats : match.team2BowlingStats)?.filter(
-      b => b && b.name && !/^[A-Z0-9]{1,4}$/i.test(b.name.trim())
-    );
-    if (Array.isArray(dedicatedBowlers) && dedicatedBowlers.length > 0) {
-      return dedicatedBowlers;
+  const computeBowlerEcon = (runsVal: number, oversStr: string | undefined, fallbackEcon?: string): string => {
+    const bpo = ballsPerOver || 6;
+    const rawOv = String(oversStr || '').trim();
+    const ovM = rawOv.match(/^(\d+)(?:\.(\d+))?/);
+    if (ovM) {
+      const whole = parseInt(ovM[1], 10) || 0;
+      const part = Math.min(bpo - 1, parseInt(ovM[2] || '0', 10) || 0);
+      const totalBalls = whole * bpo + part;
+      if (totalBalls > 0) {
+        return (runsVal / (totalBalls / bpo)).toFixed(2);
+      }
     }
+    const parsedFallback = parseFloat(String(fallbackEcon || ''));
+    return !isNaN(parsedFallback) && parsedFallback >= 0 ? parsedFallback.toFixed(2) : '0.00';
+  };
 
+  const normalizeBowlerStats = (bw: BowlerStats): BowlerStats => {
+    const cleanName = String(bw.name || '').replace(/\*+$/, '').trim();
+    const cleanOvers = String(bw.overs || '0.0').trim() || '0.0';
+    const runsVal = Math.max(0, Number(bw.runs) || 0);
+    return {
+      ...bw,
+      name: cleanName || bw.name,
+      overs: cleanOvers,
+      runs: runsVal,
+      wickets: Math.max(0, Number(bw.wickets) || 0),
+      maidens: Math.max(0, Number(bw.maidens) || 0),
+      economy: computeBowlerEcon(runsVal, cleanOvers, bw.economy)
+    };
+  };
+
+  const getTeamBowlingStats = (teamNum: 1 | 2): BowlerStats[] => {
     const isTeamBatting = teamNum === 1 ? !isT2Batting : isT2Batting;
-    const inningsBatters = (teamNum === 1 ? team1Data.players : team2Data.players) || [];
-    const derivedMap = new Map<string, number>();
-    for (const p of inningsBatters) {
-      if (p.isOut && p.wicketType) {
-        const bm = p.wicketType.match(/\bb\s+([A-Za-z][A-Za-z.'\s-]{2,25})$/i);
-        if (bm && bm[1]) {
-          const bName = bm[1].trim();
-          derivedMap.set(bName, (derivedMap.get(bName) || 0) + 1);
+    const rawDedicated = (teamNum === 1 ? match.team1BowlingStats : match.team2BowlingStats)?.filter(
+      b => b && b.name && !/^[A-Z0-9]{1,4}$/i.test(b.name.trim())
+    ) || [];
+
+    const bowlersList: BowlerStats[] = rawDedicated.map(normalizeBowlerStats);
+
+    if (bowlersList.length === 0) {
+      const inningsBatters = (teamNum === 1 ? team1Data.players : team2Data.players) || [];
+      const derivedMap = new Map<string, number>();
+      for (const p of inningsBatters) {
+        if (p.isOut && p.wicketType) {
+          const bm = p.wicketType.match(/\bb\s+([A-Za-z][A-Za-z.'\s-]{2,25})$/i);
+          if (bm && bm[1]) {
+            const bName = bm[1].trim();
+            derivedMap.set(bName, (derivedMap.get(bName) || 0) + 1);
+          }
         }
       }
-    }
-    const derivedList: BowlerStats[] = Array.from(derivedMap.entries()).map(([name, wkts]) => {
-      if (isTeamBatting && match.liveBowlerStats && match.liveBowlerStats.name.toLowerCase() === name.toLowerCase()) {
-        return match.liveBowlerStats;
-      }
-      return {
-        name,
-        wickets: wkts,
-        runs: 0,
-        overs: '1.0',
-        maidens: 0,
-        economy: '0.00'
-      };
-    });
-
-    if (isTeamBatting && match.liveBowlerStats && match.liveBowlerStats.name) {
-      if (!derivedList.some(b => b.name.toLowerCase() === match.liveBowlerStats!.name.toLowerCase())) {
-        derivedList.push(match.liveBowlerStats);
+      for (const [name, wkts] of derivedMap.entries()) {
+        bowlersList.push({
+          name,
+          wickets: wkts,
+          runs: 0,
+          overs: '0.0',
+          maidens: 0,
+          economy: '0.00'
+        });
       }
     }
-    if (derivedList.length > 0) return derivedList;
 
-    const oppPlayers = (teamNum === 1 ? team2Data.players : team1Data.players) || [];
-    return oppPlayers.slice(-5).map((p, idx) => ({
-      name: p.name,
-      wickets: idx === 0 && isTeamBatting ? (match.wickets || 0) : 0,
-      runs: idx === 0 && isTeamBatting ? (match.score || 0) : 0,
-      overs: idx === 0 && isTeamBatting ? oversDisplay : '0.0',
-      maidens: 0,
-      economy: idx === 0 && isTeamBatting ? runRate : '0.00'
-    }));
+    if (isTeamBatting && match.liveBowlerStats && match.liveBowlerStats.name && !/^[A-Z0-9]{1,4}$/i.test(match.liveBowlerStats.name.trim())) {
+      const liveBw = normalizeBowlerStats(match.liveBowlerStats);
+      const existingIdx = bowlersList.findIndex(b => b.name.toLowerCase() === liveBw.name.toLowerCase());
+      if (existingIdx !== -1) {
+        bowlersList[existingIdx] = { ...bowlersList[existingIdx], ...liveBw };
+      } else {
+        bowlersList.push(liveBw);
+      }
+    }
+
+    return bowlersList;
   };
 
   const team1Bowlers = getTeamBowlingStats(1);
@@ -463,7 +487,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         runs: Math.max(0, (targetPlayer.runs || 0) + addRuns),
         balls: (targetPlayer.balls || 0) + 1,
         fours: addRuns === 4 ? (targetPlayer.fours || 0) + 1 : (targetPlayer.fours || 0),
-        sixes: addRuns === 6 ? (targetPlayer.sixes || 0) + 1 : (targetPlayer.sixes || 0)
+        sixes: addRuns === 6 ? (targetPlayer.sixes || 0) + 1 : (targetPlayer.sixes || 0),
+        yetToBat: false
       };
 
       return {
@@ -515,27 +540,33 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       isCurrentlyBatting &&
       typeof active1Idx === 'number' &&
       players[active1Idx] &&
-      !players[active1Idx].isOut
+      !players[active1Idx].isOut &&
+      !players[active1Idx].yetToBat
         ? active1Idx
-        : (!isFinished && isCurrentlyBatting ? (notOutIndices[0] ?? 0) : undefined);
+        : (!isFinished && isCurrentlyBatting ? (notOutIndices[0] ?? players.findIndex(p => !p.isOut)) : undefined);
     const panelActive2Idx =
       !isFinished &&
       isCurrentlyBatting &&
       typeof active2Idx === 'number' &&
       active2Idx !== panelActive1Idx &&
       players[active2Idx] &&
-      !players[active2Idx].isOut
+      !players[active2Idx].isOut &&
+      !players[active2Idx].yetToBat
         ? active2Idx
-        : (!isFinished && isCurrentlyBatting ? (notOutIndices.find(i => i !== panelActive1Idx) ?? (panelActive1Idx === 0 ? 1 : 0)) : undefined);
+        : (!isFinished && isCurrentlyBatting
+            ? (notOutIndices.find(i => i !== panelActive1Idx) ?? players.findIndex((p, i) => !p.isOut && i !== panelActive1Idx))
+            : undefined);
 
-    const b1 = typeof panelActive1Idx === 'number' ? players[panelActive1Idx] : null;
-    const b2 = typeof panelActive2Idx === 'number' ? players[panelActive2Idx] : null;
+    const safePanelActive1Idx = typeof panelActive1Idx === 'number' && panelActive1Idx >= 0 ? panelActive1Idx : undefined;
+    const safePanelActive2Idx = typeof panelActive2Idx === 'number' && panelActive2Idx >= 0 ? panelActive2Idx : undefined;
+    const b1 = typeof safePanelActive1Idx === 'number' ? players[safePanelActive1Idx] : null;
+    const b2 = typeof safePanelActive2Idx === 'number' ? players[safePanelActive2Idx] : null;
     const panelStrikerBatter = onStrikeIdx === 1 ? b2 : b1;
     const panelNonStrikerBatter = onStrikeIdx === 1 ? b1 : b2;
     const panelStrikerSlot: 1 | 2 = onStrikeIdx === 1 ? 2 : 1;
     const panelNonStrikerSlot: 1 | 2 = onStrikeIdx === 1 ? 1 : 2;
-    const panelStrikerIdx = (onStrikeIdx === 1 ? panelActive2Idx : panelActive1Idx) ?? 0;
-    const panelNonStrikerIdx = (onStrikeIdx === 1 ? panelActive1Idx : panelActive2Idx) ?? 1;
+    const panelStrikerIdx = (onStrikeIdx === 1 ? safePanelActive2Idx : safePanelActive1Idx) ?? 0;
+    const panelNonStrikerIdx = (onStrikeIdx === 1 ? safePanelActive1Idx : safePanelActive2Idx) ?? 1;
 
     return (
       <div
@@ -652,7 +683,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
                       <span className="text-xs font-black truncate">
-                        {batter?.name || (lang === 'bn' ? `ব্যাটার ${slot}` : `Batter ${slot}`)}
+                        {String(batter?.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? `ব্যাটার ${slot}` : `Batter ${slot}`)}
                       </span>
                       {isStrike && (
                         <span className="text-emerald-400 font-black text-xs">*</span>
@@ -690,9 +721,10 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               {players.map((p, idx) => {
                 const pKey = `team-${teamNum}-p-${idx}`;
                 const isRowExpanded = expandedPlayerKey === pKey;
-                const isActiveB1 = isCurrentlyBatting && !isFinished && idx === panelActive1Idx && !p.isOut && !p.yetToBat;
-                const isActiveB2 = isCurrentlyBatting && !isFinished && idx === panelActive2Idx && !p.isOut && !p.yetToBat;
+                const isActiveB1 = isCurrentlyBatting && !isFinished && idx === safePanelActive1Idx && !p.isOut && !p.yetToBat;
+                const isActiveB2 = isCurrentlyBatting && !isFinished && idx === safePanelActive2Idx && !p.isOut && !p.yetToBat;
                 const isOnStrike = (isActiveB1 && onStrikeIdx === 0) || (isActiveB2 && onStrikeIdx === 1);
+                const isEffectivelyYetToBat = Boolean(p.yetToBat) || (!p.isOut && p.balls === 0 && p.runs === 0 && !isActiveB1 && !isActiveB2 && p.wicketType !== 'not out');
                 const srVal = p.balls > 0 ? ((p.runs / p.balls) * 100).toFixed(1) : '0.0';
                 const boundaryRuns = (p.fours || 0) * 4 + (p.sixes || 0) * 6;
                 const boundaryPct = p.runs > 0 ? Math.min(100, Math.round((boundaryRuns / p.runs) * 100)) : 0;
@@ -711,7 +743,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-1.5">
                             <span className="text-[9px] font-mono text-slate-500 w-3.5 shrink-0">{idx + 1}.</span>
-                            <span className="truncate">{p.name}</span>
+                            <span className="truncate">{String(p.name || '').replace(/\*+$/, '').trim()}</span>
                             {onOpenPlayerProfile && (
                               <button
                                 type="button"
@@ -744,18 +776,18 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-black text-white">{p.yetToBat ? '-' : p.runs}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-slate-400">{p.yetToBat ? '-' : p.balls}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-amber-300">{p.yetToBat ? '-' : p.fours}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-purple-300">{p.yetToBat ? '-' : p.sixes}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-cyan-300 text-[11px]">{p.yetToBat ? '-' : srVal}</td>
+                      <td className="py-2.5 px-1.5 text-center font-mono font-black text-white">{isEffectivelyYetToBat ? '-' : p.runs}</td>
+                      <td className="py-2.5 px-1.5 text-center font-mono text-slate-400">{isEffectivelyYetToBat ? '-' : p.balls}</td>
+                      <td className="py-2.5 px-1.5 text-center font-mono text-amber-300">{isEffectivelyYetToBat ? '-' : p.fours}</td>
+                      <td className="py-2.5 px-1.5 text-center font-mono text-purple-300">{isEffectivelyYetToBat ? '-' : p.sixes}</td>
+                      <td className="py-2.5 px-1.5 text-center font-mono text-cyan-300 text-[11px]">{isEffectivelyYetToBat ? '-' : srVal}</td>
                       <td className="py-2.5 pl-1.5 pr-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
                           {p.isOut ? (
                             <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[9px] font-black uppercase truncate max-w-[95px]">
                               {p.wicketType || (lang === 'bn' ? 'আউট' : 'Out')}
                             </span>
-                          ) : (!p.yetToBat && (isActiveB1 || isActiveB2 || p.balls > 0 || p.runs > 0 || p.wicketType === 'not out')) ? (
+                          ) : !isEffectivelyYetToBat ? (
                             <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] font-black uppercase">
                               {lang === 'bn' ? 'নট আউট' : 'Not Out'}
                             </span>
@@ -899,6 +931,18 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 );
               })}
             </tbody>
+            {!isYetToBat && (
+              <tfoot>
+                <tr className="bg-slate-900/95 border-t border-emerald-500/20 text-xs font-black">
+                  <td className="py-2 pl-3 pr-2 text-emerald-300 uppercase tracking-wider text-[10px]">
+                    {lang === 'bn' ? 'মোট স্কোর' : 'Total'}
+                  </td>
+                  <td colSpan={6} className="py-2 pl-2 pr-3 text-right font-mono text-white">
+                    {teamDisplayScore}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
 
@@ -959,7 +1003,13 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5 text-xs">
-                    {inningsBowlers.map((bw, bIdx) => {
+                    {inningsBowlers.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-4 px-3 text-center text-[11px] font-bold text-slate-400">
+                          {lang === 'bn' ? 'এই ইনিংসের বোলিং ডাটা এখনও শুরু হয়নি' : 'No bowling figures recorded for this innings yet'}
+                        </td>
+                      </tr>
+                    ) : inningsBowlers.map((bw, bIdx) => {
                       const isActiveBowler =
                         isCurrentlyBatting &&
                         !isFinished &&
@@ -1029,7 +1079,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
   const t1ScoreParts = (() => {
     const trimmed = (team1DisplayScore || '').trim();
-    const m = trimmed.match(/^(\d+\/\d+)\s*\(([^)]+)\)$/);
+    const m = trimmed.match(/^(\d+(?:\/\d+)?)\s*\(([^)]+)\)$/);
     if (m) return { mainScore: m[1], oversPart: `(${m[2].replace(/\s*ov$/i, '')})` };
     if (!isT2Batting && !isUpcomingMatch) {
       return { mainScore: trimmed || `${match.score}/${match.wickets}`, oversPart: `(${oversDisplay})` };
@@ -1039,7 +1089,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
   const t2ScoreParts = (() => {
     const trimmed = (team2DisplayScore || '').trim();
-    const m = trimmed.match(/^(\d+\/\d+)\s*\(([^)]+)\)$/);
+    const m = trimmed.match(/^(\d+(?:\/\d+)?)\s*\(([^)]+)\)$/);
     if (m) return { mainScore: m[1], oversPart: `(${m[2].replace(/\s*ov$/i, '')})` };
     if (isT2Batting && !isUpcomingMatch) {
       return { mainScore: trimmed || `${match.score}/${match.wickets}`, oversPart: `(${oversDisplay})` };
@@ -1049,7 +1099,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
   // Active Batting & Bowling Players for the 3-Column Broadcast Bar (Batter* | Batter | Bowler)
   const activeBattingTeamData = isT2Batting ? team2Data : team1Data;
-  const activeBowlingTeamData = isT2Batting ? team1Data : team2Data;
+  const activeBowlingTeamBowlers = isT2Batting ? team2Bowlers : team1Bowlers;
   const activeBattingPlayers = activeBattingTeamData.players;
   const activeNotOutIndices = activeBattingPlayers
     .map((p, idx) => (!p.isOut && !p.yetToBat && (p.balls > 0 || p.runs > 0 || p.wicketType === 'not out') ? idx : -1))
@@ -1058,21 +1108,28 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const resolvedB1Idx =
     typeof active1Idx === 'number' &&
     activeBattingPlayers[active1Idx] &&
-    !activeBattingPlayers[active1Idx].isOut
+    !activeBattingPlayers[active1Idx].isOut &&
+    !activeBattingPlayers[active1Idx].yetToBat
       ? active1Idx
-      : (activeNotOutIndices[0] ?? 0);
+      : (activeNotOutIndices[0] ?? Math.max(0, activeBattingPlayers.findIndex(p => !p.isOut)));
 
   const resolvedB2Idx =
     typeof active2Idx === 'number' &&
     active2Idx !== resolvedB1Idx &&
     activeBattingPlayers[active2Idx] &&
-    !activeBattingPlayers[active2Idx].isOut
+    !activeBattingPlayers[active2Idx].isOut &&
+    !activeBattingPlayers[active2Idx].yetToBat
       ? active2Idx
-      : (activeNotOutIndices.find(i => i !== resolvedB1Idx) ?? (resolvedB1Idx === 0 ? 1 : 0));
+      : (activeNotOutIndices.find(i => i !== resolvedB1Idx) ??
+          activeBattingPlayers.findIndex((p, i) => !p.isOut && i !== resolvedB1Idx));
 
-  const strikerIdx = onStrikeIdx === 1 ? resolvedB2Idx : resolvedB1Idx;
-  const nonStrikerIdx = onStrikeIdx === 1 ? resolvedB1Idx : resolvedB2Idx;
-  const strikerBatter = activeBattingPlayers[strikerIdx] || {
+  const safeB2Idx = resolvedB2Idx >= 0 && resolvedB2Idx !== resolvedB1Idx
+    ? resolvedB2Idx
+    : (activeBattingPlayers.length > 1 ? (resolvedB1Idx === 0 ? 1 : 0) : resolvedB1Idx);
+
+  const strikerIdx = onStrikeIdx === 1 ? safeB2Idx : resolvedB1Idx;
+  const nonStrikerIdx = onStrikeIdx === 1 ? resolvedB1Idx : safeB2Idx;
+  const rawStriker = activeBattingPlayers[strikerIdx] || {
     name: lang === 'bn' ? 'ব্যাটসম্যান ১' : 'Batter 1',
     runs: 0,
     balls: 0,
@@ -1080,13 +1137,21 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     sixes: 0,
     isOut: false
   };
-  const nonStrikerBatter = activeBattingPlayers[nonStrikerIdx] || {
+  const rawNonStriker = activeBattingPlayers[nonStrikerIdx] || {
     name: lang === 'bn' ? 'ব্যাটসম্যান ২' : 'Batter 2',
     runs: 0,
     balls: 0,
     fours: 0,
     sixes: 0,
     isOut: false
+  };
+  const strikerBatter = {
+    ...rawStriker,
+    name: String(rawStriker.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? 'ব্যাটসম্যান ১' : 'Batter 1')
+  };
+  const nonStrikerBatter = {
+    ...rawNonStriker,
+    name: String(rawNonStriker.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? 'ব্যাটসম্যান ২' : 'Batter 2')
   };
 
   const strikerSR = strikerBatter.balls > 0 ? ((strikerBatter.runs / strikerBatter.balls) * 100).toFixed(1) : '0.0';
@@ -1111,18 +1176,42 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     return fallback;
   };
 
-  const rawBowlerCandidate = safeStr(match.liveBowlerStats?.name) || safeStr(match.liveBowler) || safeStr(activeBowlingTeamData.players[0]?.name) || (lang === 'bn' ? 'বোলার' : 'Bowler');
-  const cleanBowlerName = (!rawBowlerCandidate || rawBowlerCandidate === '[object Object]')
+  const matchedCardBowler = (() => {
+    const candidateName = safeStr(match.liveBowlerStats?.name) || safeStr(match.liveBowler);
+    if (candidateName) {
+      const found = activeBowlingTeamBowlers.find(b => b.name.toLowerCase() === candidateName.toLowerCase());
+      if (found) return found;
+    }
+    if (activeBowlingTeamBowlers.length > 0) {
+      return activeBowlingTeamBowlers[activeBowlingTeamBowlers.length - 1];
+    }
+    return undefined;
+  })();
+
+  const rawBowlerCandidate =
+    safeStr(match.liveBowlerStats?.name) ||
+    safeStr(match.liveBowler) ||
+    safeStr(matchedCardBowler?.name) ||
+    (lang === 'bn' ? 'বোলার' : 'Bowler');
+  const cleanBowlerName = ((!rawBowlerCandidate || rawBowlerCandidate === '[object Object]')
     ? (lang === 'bn' ? 'বোলার' : 'Bowler')
-    : rawBowlerCandidate;
+    : rawBowlerCandidate).replace(/\*+$/, '').trim();
+
+  const bwRunsVal = isUpcomingMatch ? 0 : (match.liveBowlerStats?.runs ?? matchedCardBowler?.runs ?? 0);
+  const bwWktsVal = isUpcomingMatch ? 0 : (match.liveBowlerStats?.wickets ?? matchedCardBowler?.wickets ?? 0);
+  const bwOversStr = isUpcomingMatch ? '0.0' : (safeStr(match.liveBowlerStats?.overs) || safeStr(matchedCardBowler?.overs) || '0.0');
+  const bwMaidensVal = match.liveBowlerStats?.maidens ?? matchedCardBowler?.maidens ?? 0;
+  const bwEconStr = isUpcomingMatch
+    ? '0.00'
+    : computeBowlerEcon(bwRunsVal, bwOversStr, safeStr(match.liveBowlerStats?.economy) || safeStr(matchedCardBowler?.economy));
 
   const activeBowlerStats = {
     name: cleanBowlerName,
-    wickets: isUpcomingMatch ? 0 : (match.liveBowlerStats?.wickets ?? match.wickets ?? 0),
-    runs: isUpcomingMatch ? 0 : (match.liveBowlerStats?.runs ?? match.score ?? 0),
-    overs: isUpcomingMatch ? '0.0' : (safeStr(match.liveBowlerStats?.overs) || oversDisplay),
-    maidens: match.liveBowlerStats?.maidens ?? 0,
-    economy: isUpcomingMatch ? '0.00' : (safeStr(match.liveBowlerStats?.economy) || runRate)
+    wickets: bwWktsVal,
+    runs: bwRunsVal,
+    overs: bwOversStr,
+    maidens: bwMaidensVal,
+    economy: bwEconStr
   };
 
   const formatBallSymbolToCallout = (sym?: any): string => {
@@ -1137,6 +1226,14 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
     // Free Hit -> Fire
     if (/^(?:free\s*hit|fh)(?:\s*🔥)?$/i.test(s)) return 'Free Hit 🔥';
+
+    // Wide/NoBall + Wicket (e.g. WD+W, NB+W)
+    if (/^(?:wd|wide)(?:\s*\+\s*|\s*)(?:w|wkt|wicket|out)$/i.test(s) || /^(?:w|wkt)(?:\s*\+\s*|\s*)(?:wd|wide)$/i.test(s)) {
+      return 'WD+W';
+    }
+    if (/^(?:nb|no\s*ball)(?:\s*\+\s*|\s*)(?:w|wkt|wicket|out)(?:\s*🔥)?$/i.test(s) || /^(?:w|wkt)(?:\s*\+\s*|\s*)(?:nb|no\s*ball)(?:\s*🔥)?$/i.test(s)) {
+      return 'NB+W';
+    }
 
     // No Ball: NB, NB+1 .. NB+6 (Fire)
     if (/^(?:nb|no\s*ball|0\s*nb|nb\s*\+?\s*0)(?:\s*🔥)?$/i.test(s)) return 'NB 🔥';
@@ -1159,7 +1256,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     }
 
     // Leg Bye Wicket (LBW) -> LBW (Red)
-    if (/^(?:lbw|leg\s*bye\s*wicket|এলবিডব্লিউ)\b/i.test(s)) return 'LBW';
+    const lbwM = s.match(/^(?:lbw|leg\s*bye\s*wicket|এলবিডব্লিউ)(?:\s*\+\s*(\d+))?$/i);
+    if (lbwM) {
+      const r = parseInt(lbwM[1] || '0', 10);
+      return r > 0 ? `LBW+${r}` : 'LBW';
+    }
 
     // Leg Bye: 1lb, 2lb, 3lb, 4lb...
     if (/^(?:lb|leg\s*bye|leg\s*byes|1\s*lb|lb\s*\+?\s*1|leg\s*bye\s*1)$/i.test(s)) return '1lb';
@@ -1169,9 +1270,18 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       return `${Math.max(1, r)}lb`;
     }
 
-    // Bowled Wicket: exact 'B' or 'Bowled' -> B (Red)
-    if (/^(?:B|bowled(?:\s+wicket)?|বোল্ড)$/i.test(s)) {
-      return 'B';
+    // Caught Wicket (check before bare B for c & b)
+    const caughtM = s.match(/^(?:c\s*&\s*b|caught(?:\s*&\s*bowled)?|caught(?:\s+wicket)?|c|ক্যাচ|কট)(?:\s*(?:\+|,)\s*(\d+))?$/i);
+    if (caughtM) {
+      const r = parseInt(caughtM[1] || '0', 10);
+      return r > 0 ? `C+${r}` : 'C';
+    }
+
+    // Bowled Wicket: 'B', 'Bowled', 'Bowled+runs', 'বোল্ড' -> B (never match 1b which starts with a digit)
+    const bowledM = s.match(/^(?:B|bowled(?:\s+wicket)?|বোল্ড)(?:\s*(?:\+|,)\s*(\d+))?$/i);
+    if (bowledM && !/^\d/.test(s)) {
+      const r = parseInt(bowledM[1] || '0', 10);
+      return r > 0 ? `B+${r}` : 'B';
     }
 
     // Bye: 1b, 2b, 3b, 4b...
@@ -1182,19 +1292,33 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       return `${Math.max(1, r)}b`;
     }
 
-    // Caught Wicket -> C (Red)
-    if (/^(?:c|caught(?:\s+wicket)?|ক্যাচ|কট)$/i.test(s) || /^(?:caught|ক্যাচ)\b/i.test(s)) return 'C';
-
-    // Run Out -> R, R+1, R+2, R+3... (Red)
-    const roM = s.match(/^(?:r|run\s*out|রান\s*আউট)(?:\s*\+\s*(\d+)|\s+(\d+))?$/i);
+    // Run Out -> RO, RO+1, RO+2, RO+3... (Red)
+    const roM = s.match(/^(?:ro|r|run\s*out|রান\s*আউট)(?:\s*\+\s*(\d+)|\s+(\d+))?$/i);
     if (roM) {
       const r = parseInt(roM[1] || roM[2] || '0', 10);
-      return r > 0 ? `R+${r}` : 'R';
+      return r > 0 ? `RO+${r}` : 'RO';
     }
 
-    // Other Wickets
-    if (/^(?:stumped|স্টাম্পড)\b/i.test(s)) return 'W';
-    if (/^(?:hit\s*wicket|হিট\s*উইকেট)\b/i.test(s)) return 'W';
+    // Stumped -> ST, ST+1...
+    const stM = s.match(/^(?:st|stumped(?:\s+out)?|স্টাম্পড)(?:\s*\+\s*(\d+))?$/i);
+    if (stM) {
+      const r = parseInt(stM[1] || '0', 10);
+      return r > 0 ? `ST+${r}` : 'ST';
+    }
+
+    // Hit Wicket -> HW, HW+1...
+    const hwM = s.match(/^(?:hw|hit\s*wicket|হিট\s*উইকেট)(?:\s*\+\s*(\d+))?$/i);
+    if (hwM) {
+      const r = parseInt(hwM[1] || '0', 10);
+      return r > 0 ? `HW+${r}` : 'HW';
+    }
+
+    // Retired Out / Hurt -> RET
+    if (/^(?:ret|retired(?:\s*(?:out|hurt))?|রিটায়ার্ড(?:\s*আউট)?)$/i.test(s)) {
+      return 'RET';
+    }
+
+    // Other / Generic Wickets
     const wPlusM = s.match(/^(?:w|wkt|wicket|wickets|out|উইকেট)(?:\s*\+\s*(\d+))?$/i);
     if (wPlusM) {
       const r = parseInt(wPlusM[1] || '0', 10);
@@ -1202,6 +1326,21 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     }
     if (/^(?:over|ov)$/i.test(s)) return 'Over';
     return s;
+  };
+
+  const getWicketMicroLabel = (codeStr: string): string | null => {
+    const clean = codeStr.trim().toUpperCase();
+    if (clean === 'C' || clean.startsWith('C+')) return lang === 'bn' ? 'ক্যাচ' : 'Caught';
+    if (clean === 'B' || clean.startsWith('B+')) return lang === 'bn' ? 'বোল্ড' : 'Bowled';
+    if (clean === 'LBW' || clean.startsWith('LBW+')) return 'LBW';
+    if (clean === 'RO' || clean.startsWith('RO+') || clean === 'R' || clean.startsWith('R+')) return lang === 'bn' ? 'রান আউট' : 'Run Out';
+    if (clean === 'ST' || clean.startsWith('ST+')) return lang === 'bn' ? 'স্টাম্প' : 'Stump';
+    if (clean === 'HW' || clean.startsWith('HW+')) return lang === 'bn' ? 'হিট উই.' : 'Hit Wkt';
+    if (clean === 'RET') return lang === 'bn' ? 'রিটায়ার' : 'Retd';
+    if (clean === 'WD+W') return lang === 'bn' ? 'ওয়াইড+উ.' : 'Wd+Wkt';
+    if (clean === 'NB+W') return lang === 'bn' ? 'নোবল+উ.' : 'Nb+Wkt';
+    if (clean === 'W' || clean.startsWith('W+')) return lang === 'bn' ? 'আউট' : 'Out';
+    return null;
   };
 
   const lastRecentBallSym =
@@ -1218,35 +1357,47 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     return `${num}th`;
   };
 
-  // Modern clean squircle ball badge matching the exact design:
-  // [1] [0] as clean light squircle with black border, [6] as solid vivid coral/orange squircle
   const renderRecentBallBadge = (b: any, key: string | number) => {
-    const rawB = safeStr(b, '0').trim();
-    let disp = rawB === '.' || rawB === '•' || rawB === '' ? '0' : rawB;
-    if (disp === '0') disp = '0';
+    const normalized = formatBallSymbolToCallout(b);
+    const rawB = normalized || safeStr(b, '0').trim();
+    const disp = rawB === '.' || rawB === '•' || rawB === '' ? '0' : rawB;
 
     const isSix = disp === '6';
     const isFour = disp === '4';
-    const isWkt = /^(?:W|C|B|LBW|R(?:\+\d+)?|W(?:\+\d+)?|Wkt|Wickets|Caught|Bowled|Run Out|Stumped)$/i.test(disp);
-    const isExtra = /^WD(?:\+\d+)?$/i.test(disp) || /^NB(?:\+\d+)?/i.test(disp) || disp.includes('🔥');
+    const isWkt = /^(?:W|C|B|LBW|RO|R|ST|HW|RET|WD\+W|NB\+W)(?:\+\d+)?$/i.test(disp) ||
+      /^(?:Wkt|Wickets|Caught|Bowled|Run Out|Stumped|Hit Wicket|Retired Out)(?:\+\d+)?$/i.test(disp);
+    const isExtra = !isWkt && (/^WD(?:\+\d+)?$/i.test(disp) || /^NB(?:\+\d+)?/i.test(disp) || /^\d+(?:lb|b)$/i.test(disp) || disp.includes('🔥'));
+    const wktMicro = isWkt ? getWicketMicroLabel(disp) : null;
 
     return (
       <div
         key={key}
+        title={wktMicro ? `${disp} — ${wktMicro}` : disp}
         className={cn(
-          "w-8 h-8 sm:w-9 sm:h-9 rounded-[10px] flex items-center justify-center font-bold font-sans text-xs sm:text-sm shrink-0 select-none shadow-xs transition-transform",
+          "min-w-8 h-8 sm:min-w-9 sm:h-9 px-1.5 rounded-[10px] flex flex-col items-center justify-center font-bold font-sans shrink-0 select-none shadow-xs transition-transform",
           isSix
-            ? "bg-[#FA5A2A] text-white font-black border-0"
+            ? "bg-[#FA5A2A] text-white font-black border-0 text-xs sm:text-sm"
             : isFour
-            ? "bg-[#2563EB] text-white font-black border-0"
+            ? "bg-[#2563EB] text-white font-black border-0 text-xs sm:text-sm"
             : isWkt
-            ? "bg-[#DC2626] text-white font-black border-0"
+            ? "bg-[#DC2626] text-white font-black border border-red-400/60 leading-none py-0.5"
             : isExtra
-            ? "bg-amber-500/20 text-amber-300 border border-amber-500/60 font-black text-[11px]"
-            : "bg-white dark:bg-[#1a2234] text-black dark:text-white border-[1.5px] border-black/90 dark:border-slate-500"
+            ? "bg-amber-500/20 text-amber-300 border border-amber-500/60 font-black text-[10px] sm:text-[11px]"
+            : "bg-white dark:bg-[#1a2234] text-black dark:text-white border-[1.5px] border-black/90 dark:border-slate-500 text-xs sm:text-sm"
         )}
       >
-        {disp}
+        {isWkt ? (
+          <>
+            <span className="text-[11px] sm:text-xs font-black tracking-tight">{disp}</span>
+            {wktMicro && (
+              <span className="text-[7px] sm:text-[8px] font-bold opacity-95 uppercase tracking-tighter mt-0.2 whitespace-nowrap">
+                {wktMicro}
+              </span>
+            )}
+          </>
+        ) : (
+          disp
+        )}
       </div>
     );
   };
@@ -1255,10 +1406,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const renderBallBadge = (b: any, key: string | number) => {
     const rawB = safeStr(b, '.');
     const formattedB = formatBallSymbolToCallout(rawB) || (rawB !== '[object Object]' ? rawB : '.');
-    const isWktBadge = /^(?:C|B|LBW|R(?:\+\d+)?|W(?:\+\d+)?|Wickets|Caught|Bowled|Run Out|Stumped|Hit Wicket)$/i.test(formattedB);
-    const isFireBadge = formattedB.includes('🔥') || /^(?:NB(?:\+\d+)?|Free\s*Hit)/i.test(formattedB);
+    const isWktBadge = /^(?:C|B|LBW|RO|R|ST|HW|RET|WD\+W|NB\+W|W)(?:\+\d+)?$/i.test(formattedB) ||
+      /^(?:Wickets|Caught|Bowled|Run Out|Stumped|Hit Wicket|Retired Out)(?:\+\d+)?$/i.test(formattedB);
+    const isFireBadge = !isWktBadge && (formattedB.includes('🔥') || /^(?:NB(?:\+\d+)?|Free\s*Hit)/i.test(formattedB));
     const isBoundaryBadge = formattedB === '4' || formattedB === '6' || formattedB === 'WD+4' || formattedB === '4b' || formattedB === '4lb';
-    const isWideBadge = /^WD(?:\+\d+)?$/i.test(formattedB);
+    const isWideBadge = !isWktBadge && /^WD(?:\+\d+)?$/i.test(formattedB);
 
     return (
       <span
@@ -1289,21 +1441,47 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
     // Helper: determine whether a ball symbol is a re-bowled extra (wide, no ball)
     const isRebowledExtra = (s: string): boolean =>
-      Boolean(s && /^(?:WD(?:\+\d+)?|NB(?:\+\d+)?(?:\s*🔥)?)$/i.test(s.trim()));
+      Boolean(s && /^(?:WD(?:\+\d+|\+W)?|NB(?:\+\d+|\+W)?(?:\s*🔥)?)$/i.test(s.trim()));
 
     // Helper: determine whether a ball symbol is a wicket
     const isWktSym = (s: string): boolean =>
-      Boolean(s && /^(?:C(?:\+\d+)?|B(?:\+\d+)?|LBW|R(?:\+\d+)?|W(?:\+\d+)?|Wickets|Caught|Bowled|Run Out|Stumped|Hit Wicket)$/i.test(s.trim()));
+      Boolean(s && (
+        /^(?:C|B|LBW|RO|R|ST|HW|RET|WD\+W|NB\+W|W)(?:\+\d+)?$/i.test(s.trim()) ||
+        /^(?:Wickets|Caught|Bowled|Run Out|Stumped|Hit Wicket|Retired Out)(?:\+\d+)?$/i.test(s.trim())
+      ));
 
-    // 1. Determine the completed overs, current balls in over, and current over number of the ONGOING INNINGS (চলমান ইনিংস)
+    // 1. Determine the completed overs, current balls in over, and current over number of the ONGOING INNINGS
     const { ongoingCompletedOvers, ongoingBallsInCurrentOver, ongoingCurrentOverNum } = (() => {
-      // Ongoing batting team's score & overs
-      const activeOversStr = isT2Batting
-        ? (t2ScoreParts.oversPart || team2DisplayScore || '')
-        : (t1ScoreParts.oversPart || team1DisplayScore || '');
+      // ONLY parse oversPart like "(15.4)" — never parse run totals like "172/2" as over 172!
+      const rawOversCandidate = isT2Batting
+        ? (t2ScoreParts.oversPart || '')
+        : (t1ScoreParts.oversPart || '');
 
-      // Try extracting from active overs string, e.g. "(1.5)", "1.5 ov", "1.5", "(20.0)"
-      const m = String(activeOversStr).match(/(?:\(|\b)(\d+)(?:\.(\d+))?/);
+      const m = String(rawOversCandidate).match(/(\d+)(?:\.(\d+))?/);
+      if (m && (match.balls || 0) === 0) {
+        const comp = parseInt(m[1], 10);
+        const inOv = parseInt(m[2] || '0', 10);
+        const curOv = inOv > 0 ? comp + 1 : Math.max(1, comp);
+        return {
+          ongoingCompletedOvers: comp,
+          ongoingBallsInCurrentOver: inOv,
+          ongoingCurrentOverNum: curOv
+        };
+      }
+
+      // Prefer match.balls for exact legal ball count
+      const curBalls = match.balls || 0;
+      if (curBalls > 0) {
+        const comp = Math.floor(curBalls / bpo);
+        const inOv = curBalls % bpo;
+        const curOv = inOv > 0 ? comp + 1 : Math.max(1, comp);
+        return {
+          ongoingCompletedOvers: comp,
+          ongoingBallsInCurrentOver: inOv,
+          ongoingCurrentOverNum: curOv
+        };
+      }
+
       if (m) {
         const comp = parseInt(m[1], 10);
         const inOv = parseInt(m[2] || '0', 10);
@@ -1315,15 +1493,10 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         };
       }
 
-      // Fallback: use match.balls
-      const curBalls = match.balls || 0;
-      const comp = Math.floor(curBalls / bpo);
-      const inOv = curBalls % bpo;
-      const curOv = inOv > 0 ? comp + 1 : Math.max(1, comp);
       return {
-        ongoingCompletedOvers: comp,
-        ongoingBallsInCurrentOver: inOv,
-        ongoingCurrentOverNum: curOv
+        ongoingCompletedOvers: 0,
+        ongoingBallsInCurrentOver: 0,
+        ongoingCurrentOverNum: 1
       };
     })();
 
@@ -1335,19 +1508,33 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       if (len >= 2) {
         const prevOvData = liveOvers[len - 2];
         const curOvData = liveOvers[len - 1];
-        // Ongoing/Current over first on the left (e.g. 13th), with latest ball on the left
+        const curNormalizedBalls = curOvData.balls.map(s => formatBallSymbolToCallout(s) || s);
+        const curHasExtraOnly = curNormalizedBalls.length > 0 && curNormalizedBalls.every(sym => isRebowledExtra(sym));
+        const fallbackCurOver = (ongoingBallsInCurrentOver === 0 && curHasExtraOnly && ongoingCompletedOvers > 0)
+          ? ongoingCompletedOvers + 1
+          : ongoingCurrentOverNum;
+        const resolvedCurOver = (typeof curOvData.overNumber === 'number' && curOvData.overNumber > 0)
+          ? curOvData.overNumber
+          : fallbackCurOver;
+        const resolvedPrevOver = (typeof prevOvData.overNumber === 'number' && prevOvData.overNumber > 0)
+          ? prevOvData.overNumber
+          : Math.max(1, resolvedCurOver - 1);
+
+        // Ongoing/Current over first on the left, with latest ball on the left
         res.push({
-          overNumber: ongoingCurrentOverNum,
-          balls: [...curOvData.balls].reverse().map(s => {
-            const sym = formatBallSymbolToCallout(s) || s;
-            return { symbol: sym, isExtra: isRebowledExtra(sym), isWicket: isWktSym(sym), runs: 0 };
-          }),
+          overNumber: resolvedCurOver,
+          balls: [...curNormalizedBalls].reverse().map(sym => ({
+            symbol: sym,
+            isExtra: isRebowledExtra(sym),
+            isWicket: isWktSym(sym),
+            runs: 0
+          })),
           runs: 0,
           wickets: 0
         });
-        // Previous completed over second on the right (e.g. 12th), with latest ball on the left
+        // Previous completed over second on the right, with latest ball on the left
         res.push({
-          overNumber: Math.max(1, ongoingCurrentOverNum - 1),
+          overNumber: resolvedPrevOver,
           balls: [...prevOvData.balls].reverse().map(s => {
             const sym = formatBallSymbolToCallout(s) || s;
             return { symbol: sym, isExtra: isRebowledExtra(sym), isWicket: isWktSym(sym), runs: 0 };
@@ -1358,12 +1545,22 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         return res;
       } else if (len === 1) {
         const curOvData = liveOvers[0];
+        const curNormalizedBalls = curOvData.balls.map(s => formatBallSymbolToCallout(s) || s);
+        const curHasExtraOnly = curNormalizedBalls.length > 0 && curNormalizedBalls.every(sym => isRebowledExtra(sym));
+        const fallbackCurOver = (ongoingBallsInCurrentOver === 0 && curHasExtraOnly && ongoingCompletedOvers > 0)
+          ? ongoingCompletedOvers + 1
+          : ongoingCurrentOverNum;
+        const resolvedCurOver = (typeof curOvData.overNumber === 'number' && curOvData.overNumber > 0)
+          ? curOvData.overNumber
+          : fallbackCurOver;
         res.push({
-          overNumber: ongoingCurrentOverNum,
-          balls: [...curOvData.balls].reverse().map(s => {
-            const sym = formatBallSymbolToCallout(s) || s;
-            return { symbol: sym, isExtra: isRebowledExtra(sym), isWicket: isWktSym(sym), runs: 0 };
-          }),
+          overNumber: resolvedCurOver,
+          balls: [...curNormalizedBalls].reverse().map(sym => ({
+            symbol: sym,
+            isExtra: isRebowledExtra(sym),
+            isWicket: isWktSym(sym),
+            runs: 0
+          })),
           runs: 0,
           wickets: 0
         });
@@ -1381,10 +1578,13 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
           if (e.isWicket) {
             const wType = String(e.wicketType || '').toLowerCase();
             let code = 'W';
-            if (wType.includes('caught') || wType.includes('ক্যাচ') || wType.includes('কট')) code = 'C';
+            if (wType.includes('stump') || wType.includes('স্টাম্প')) code = 'ST';
+            else if (wType.includes('hit wicket') || wType.includes('hit_wicket') || wType.includes('হিট উইকেট')) code = 'HW';
+            else if (wType.includes('retired') || wType.includes('রিটায়ার্ড')) code = 'RET';
+            else if (wType.includes('caught') || wType.includes('ক্যাচ') || wType.includes('কট')) code = 'C';
             else if (wType.includes('bowled') || wType.includes('বোল্ড')) code = 'B';
             else if (wType.includes('lbw') || wType.includes('leg bye wicket') || wType.includes('এলবিডব্লিউ')) code = 'LBW';
-            else if (wType.includes('run out') || wType.includes('রান আউট') || wType.includes('run_out')) code = 'R';
+            else if (wType.includes('run out') || wType.includes('রান আউট') || wType.includes('run_out')) code = 'RO';
             const runsAdded = (e.runsOnly !== undefined ? e.runsOnly : (e.runs || 0));
             return runsAdded > 0 ? `${code}+${runsAdded}` : code;
           }
@@ -1404,9 +1604,9 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         }).filter(Boolean)
       : [];
 
-    const ballSequence = rawFromLive.length >= rawFromHistory.length
-      ? rawFromLive
-      : (rawFromHistory.length > 0 ? rawFromHistory : rawFromLive);
+    const ballSequence = rawFromHistory.length >= rawFromLive.length && rawFromHistory.length > 0
+      ? rawFromHistory
+      : (rawFromLive.length > 0 ? rawFromLive : rawFromHistory);
 
     if (ballSequence.length === 0) return [];
 
@@ -1433,14 +1633,18 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
     if (chunks.length === 0) return [];
 
-    const maxAllowedOvers = ongoingCompletedOvers + (ongoingBallsInCurrentOver > 0 ? 1 : 0);
+    const latestChunk = chunks[chunks.length - 1];
+    const latestChunkExtraOnly = latestChunk.length > 0 && latestChunk.every(sym => isRebowledExtra(sym));
+    const displayCurrentOverNum = (ongoingBallsInCurrentOver === 0 && latestChunkExtraOnly && ongoingCompletedOvers > 0)
+      ? ongoingCompletedOvers + 1
+      : ongoingCurrentOverNum;
+
+    const maxAllowedOvers = Math.max(displayCurrentOverNum, ongoingCompletedOvers + (ongoingBallsInCurrentOver > 0 ? 1 : 0));
     const resultOvers: OverItem[] = [];
 
     if (maxAllowedOvers <= 1 || chunks.length === 1) {
-      // Show only current over, with latest ball on the left
-      const latestChunk = chunks[chunks.length - 1];
       resultOvers.push({
-        overNumber: ongoingCurrentOverNum,
+        overNumber: displayCurrentOverNum,
         balls: [...latestChunk].reverse().map(s => ({
           symbol: s,
           isExtra: isRebowledExtra(s),
@@ -1451,13 +1655,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         wickets: 0
       });
     } else {
-      // Show current ongoing over on the left (e.g. 13th), then previous completed over on the right (e.g. 12th)
-      // Within each over, the newest ball is positioned on the left side
       const prevChunk = chunks[chunks.length - 2];
       const curChunk = chunks[chunks.length - 1];
 
       resultOvers.push({
-        overNumber: ongoingCurrentOverNum,
+        overNumber: displayCurrentOverNum,
         balls: [...curChunk].reverse().map(s => ({
           symbol: s,
           isExtra: isRebowledExtra(s),
@@ -1469,7 +1671,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       });
 
       resultOvers.push({
-        overNumber: Math.max(1, ongoingCurrentOverNum - 1),
+        overNumber: Math.max(1, displayCurrentOverNum - 1),
         balls: [...prevChunk].reverse().map(s => ({
           symbol: s,
           isExtra: isRebowledExtra(s),
@@ -1482,7 +1684,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     }
 
     return resultOvers;
-  }, [match.history, match.liveRecentBalls, match.liveRecentOvers, match.balls, ballsPerOver, isT2Batting, t1ScoreParts, t2ScoreParts, team1DisplayScore, team2DisplayScore]);
+  }, [match.history, match.liveRecentBalls, match.liveRecentOvers, match.balls, ballsPerOver, isT2Batting, t1ScoreParts, t2ScoreParts]);
 
   const sanitizeStatusStr = (raw?: string): string => {
     if (!raw) return '';
@@ -1515,12 +1717,15 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     const checkSource = (raw?: string): string | null => {
       if (!raw) return null;
       const s = raw.trim();
-      if (/^(?:b|bowled|bowled\s*out|b\s+\S+|বোল্ড)$/i.test(s)) return 'Bowled Out';
-      if (/^(?:c|caught|caught\s*out|c\s+\S+|ক্যাচ|কট)$/i.test(s)) return 'Caught Out';
-      if (/^(?:lbw|lbw\s*out|leg\s*bye\s*wicket|এলবিডব্লিউ)$/i.test(s)) return 'LBW Out';
-      if (/^(?:r|run\s*out|r\+\d+|রান\s*আউট)$/i.test(s)) return 'Run Out';
-      if (/^(?:st|stumped|stumped\s*out|st\s+\S+|স্টাম্পড)$/i.test(s)) return 'Stumped Out';
-      if (/^(?:hit\s*wicket|হিট\s*উইকেট)$/i.test(s)) return 'Hit Wicket';
+      if (/^(?:b|bowled|bowled\s*out|b\s+\S+|বোল্ড)(?:\+\d+)?$/i.test(s) && !/^\d/.test(s)) return 'Bowled Out';
+      if (/^(?:c|c\s*&\s*b|caught(?:\s*&\s*bowled)?|caught\s*out|c\s+\S+|ক্যাচ|কট)(?:\+\d+)?$/i.test(s)) return 'Caught Out';
+      if (/^(?:lbw|lbw\s*out|leg\s*bye\s*wicket|এলবিডব্লিউ)(?:\+\d+)?$/i.test(s)) return 'LBW Out';
+      if (/^(?:ro|r|run\s*out|রান\s*আউট)(?:\+\d+)?$/i.test(s)) return 'Run Out';
+      if (/^(?:st|stumped|stumped\s*out|st\s+\S+|স্টাম্পড)(?:\+\d+)?$/i.test(s)) return 'Stumped Out';
+      if (/^(?:hw|hit\s*wicket|হিট\s*উইকেট)(?:\+\d+)?$/i.test(s)) return 'Hit Wicket';
+      if (/^(?:ret|retired\s*out|রিটায়ার্ড\s*আউট)$/i.test(s)) return 'Retired Out';
+      if (/^(?:wd\+w)$/i.test(s)) return 'Stumped / Run Out (Wide)';
+      if (/^(?:nb\+w)$/i.test(s)) return 'Run Out (No Ball)';
       if (/^(?:w|wkt|wicket|wickets|out|উইকেট)(?:\+\d+)?$/i.test(s)) {
         const lastHistWt = match.history?.[0]?.isWicket ? match.history[0].wicketType : undefined;
         if (lastHistWt) {
@@ -1529,6 +1734,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
           if (/lbw/i.test(lastHistWt)) return 'LBW Out';
           if (/run\s*out/i.test(lastHistWt)) return 'Run Out';
           if (/stump|^st\b/i.test(lastHistWt)) return 'Stumped Out';
+          if (/hit\s*wicket/i.test(lastHistWt)) return 'Hit Wicket';
         }
         const outBatters = (match.battingStats || []).filter(p => p.isOut && p.wicketType);
         const latestOutWt = outBatters.length > 0 ? outBatters[outBatters.length - 1].wicketType || '' : '';
@@ -1537,7 +1743,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         if (/lbw/i.test(latestOutWt)) return 'LBW Out';
         if (/run\s*out/i.test(latestOutWt)) return 'Run Out';
         if (/stump|^st\s+/i.test(latestOutWt)) return 'Stumped Out';
-        return 'Bowled Out';
+        if (/hit\s*wicket/i.test(latestOutWt)) return 'Hit Wicket';
+        return 'Wicket';
       }
       return null;
     };
@@ -1594,11 +1801,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     if (isUpcomingMatch || isFinished || isInningsBreak) return false;
     if (wicketDismissalSubText) return true;
     const isWktVal = (s?: string) =>
-      Boolean(s && /^(?:c|b|lbw|r(?:\+\d+)?|w(?:\+\d+)?|wkt|wicket|wickets|out|caught|bowled|run\s*out|stumped|hit\s*wicket|ক্যাচ|বোল্ড|এলবিডব্লিউ|উইকেট)$/i.test(s.trim()));
+      Boolean(s && /^(?:c|b|lbw|ro|r|st|hw|ret|wd\+w|nb\+w|w|wkt|wicket|wickets|out|caught|bowled|run\s*out|stumped|hit\s*wicket|retired\s*out|ক্যাচ|বোল্ড|এলবিডব্লিউ|উইকেট)(?:\+\d+)?$/i.test(s.trim()));
     if (isWktVal(cleanLiveBallEvent)) return true;
     if (isWktVal(lastRecentBallSym)) return true;
     if (cleanLiveBallEvent && cleanLiveBallEvent.includes('WICKET')) return true;
-    if (cleanLiveStatusText && /\b(?:wicket|bowled|caught|lbw|run\s*out)\b/i.test(cleanLiveStatusText)) return true;
+    if (cleanLiveStatusText && /\b(?:wicket|bowled|caught|lbw|run\s*out|stumped|hit\s*wicket)\b/i.test(cleanLiveStatusText)) return true;
     return false;
   })();
 
@@ -2126,9 +2333,9 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
 
             {/* Column 3: Active Bowler */}
             <div
-              onClick={() => toggleTeamDropdown(isT2Batting ? 'team1' : 'team2')}
+              onClick={() => toggleTeamDropdown(isT2Batting ? 'team2' : 'team1')}
               className="px-2.5 sm:px-3.5 py-2.5 hover:bg-white/[0.04] transition-colors cursor-pointer min-w-0"
-              title={lang === 'bn' ? 'বোলিং দলের স্কোরকার্ড দেখতে ক্লিক করুন' : 'Click to view bowling team scorecard'}
+              title={lang === 'bn' ? 'বোলিং স্কোরকার্ড দেখতে ক্লিক করুন' : 'Click to view bowling scorecard'}
             >
               <div className="font-bold text-xs sm:text-sm text-white break-words leading-tight">
                 {activeBowlerStats.name}

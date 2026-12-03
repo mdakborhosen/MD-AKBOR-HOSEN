@@ -4236,11 +4236,11 @@ async function parseLiveCricketUrlCore(
         const parsedOversRaw = sv3.lastovers
           .map((overObj: any) => {
             if (!overObj || !Array.isArray(overObj.overinfo) || overObj.overinfo.length === 0) return null;
-            const rawNum = typeof overObj.overnum === "number" ? overObj.overnum
-              : typeof overObj.over === "number" ? overObj.over
-              : typeof overObj.ov === "number" ? overObj.ov
-              : typeof overObj.o === "number" ? overObj.o
-              : (!isNaN(Number(overObj.overnum)) ? Number(overObj.overnum) : undefined);
+            const rawNumCand = overObj.overnum ?? overObj.over ?? overObj.ov ?? overObj.o;
+            const parsedNum = typeof rawNumCand === "number"
+              ? rawNumCand
+              : parseInt(String(rawNumCand ?? "").replace(/\D/g, ""), 10);
+            const rawNum = !isNaN(parsedNum) && parsedNum > 0 ? parsedNum : undefined;
             const rawBalls = overObj.overinfo
               .map((x: any) => String(x || "").trim())
               .filter((x: string) => x && !/^(?:\||over|ov)$/i.test(x));
@@ -4328,6 +4328,47 @@ async function parseLiveCricketUrlCore(
         } else if (mtUpper.includes("T20") || mtUpper === "20") {
           detectedFormat = "20";
           detectedMaxOvers = 20;
+        }
+      }
+
+      // If sv3.over1 & sv3.B updated 1 ball ahead of sv3.lastovers, append that legal ball so recent over never shows 1 ball short
+      if (typeof sv3.over1 === "string" && sv3.over1.trim() && liveBallEvent) {
+        const bpoSv3 = detectedFormat === "100" ? 5 : 6;
+        const [ovWholeStr, ovBallStr] = sv3.over1.trim().split(".");
+        const owSv3 = parseInt(ovWholeStr || "0", 10) || 0;
+        const obSv3 = parseInt(ovBallStr || "0", 10) || 0;
+        const expectedOverNumSv3 = obSv3 > 0 ? owSv3 + 1 : owSv3;
+        const expectedLegalSv3 = obSv3 > 0 ? obSv3 : (owSv3 > 0 ? bpoSv3 : 0);
+        const isRebowledSv3 = (tok: string) => /^(?:WD(?:\+\d+|\+W)?|NB(?:\+\d+|\+W)?(?:\s*🔥)?)$/i.test(String(tok || "").trim());
+        const isConcreteLegalSv3 = (tok: string) => {
+          const t = String(tok || "").trim();
+          if (!t || isRebowledSv3(t)) return false;
+          if (/^(?:ball|over|ov|boundary\s*check|third\s*umpire|drinks|timeout|innings\s*break)$/i.test(t)) return false;
+          return /^(?:\.|0|[1-6]|(?:W|C|B|LBW|RO|R|ST|HW|RET|Wkt|Wickets|Caught|Bowled|Run\s*Out|Stumped|Hit\s*Wicket|Retired\s*Out)(?:\+\d+)?|\d+(?:lb|b)|(?:Leg\s*Bye|Bye)(?:\s+\d+)?)$/i.test(t);
+        };
+
+        if (expectedOverNumSv3 > 0 && expectedLegalSv3 > 0 && isConcreteLegalSv3(liveBallEvent)) {
+          const lastOvSv3 = recentOversListStructured[recentOversListStructured.length - 1];
+          if (lastOvSv3 && (lastOvSv3.overNumber === expectedOverNumSv3 || (lastOvSv3.overNumber === undefined && expectedLegalSv3 > 1))) {
+            const curLegalSv3 = lastOvSv3.balls.filter((b) => !isRebowledSv3(b)).length;
+            if (curLegalSv3 === expectedLegalSv3 - 1) {
+              lastOvSv3.overNumber = expectedOverNumSv3;
+              lastOvSv3.balls.push(liveBallEvent);
+              recentBalls.push(liveBallEvent);
+              sv3LastBallToken = liveBallEvent;
+            }
+          } else if (expectedLegalSv3 === 1 && lastOvSv3 && lastOvSv3.overNumber === expectedOverNumSv3 - 1) {
+            recentOversListStructured.push({ overNumber: expectedOverNumSv3, balls: [liveBallEvent] });
+            if (recentOversListStructured.length > 2) {
+              recentOversListStructured.splice(0, recentOversListStructured.length - 2);
+            }
+            recentBalls.push(liveBallEvent);
+            sv3LastBallToken = liveBallEvent;
+          } else if (recentOversListStructured.length === 0 && expectedOverNumSv3 === 1 && expectedLegalSv3 === 1 && !hasExplicitUpcomingText) {
+            recentOversListStructured.push({ overNumber: 1, balls: [liveBallEvent] });
+            recentBalls.push(liveBallEvent);
+            sv3LastBallToken = liveBallEvent;
+          }
         }
       }
       // Extract active on-crease batter IDs: prefer sv3.p1f & sv3.p2f (note: sv3.p is partnership "18.27" in CREX, only use sv3.p if tokens contain alphabetic player f_keys)

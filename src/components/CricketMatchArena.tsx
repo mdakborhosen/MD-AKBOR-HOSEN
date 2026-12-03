@@ -36,7 +36,8 @@ import { cn } from '@/lib/utils';
 import {
   isUnmappedPlayerCode,
   selectFresherBattingStats,
-  resolveActiveBatterIndices
+  resolveActiveBatterIndices,
+  reconcileRecentOversWithBallCount
 } from '../utils/batterStatsSync';
 
 interface CricketMatchArenaProps {
@@ -1500,9 +1501,21 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       };
     })();
 
-    // 2. If structured live recent overs exist (e.g. from Crex sv3.lastovers), prefer them directly
+    // 2. If structured live recent overs exist (e.g. from Crex sv3.lastovers), reconcile 1-ball lag against total legal balls
     if (match.liveRecentOvers && match.liveRecentOvers.length > 0) {
-      const liveOvers = match.liveRecentOvers;
+      const normalizedLiveOvers = match.liveRecentOvers.map((ov) => ({
+        overNumber: ov.overNumber,
+        balls: (ov.balls || []).map((s) => formatBallSymbolToCallout(s) || s).filter(Boolean),
+      }));
+      const totalLegalFromState = ongoingCompletedOvers * bpo + ongoingBallsInCurrentOver;
+      const liveEvCallout = formatBallSymbolToCallout(match.liveBallEvent);
+      const reconciledLiveOvers = reconcileRecentOversWithBallCount({
+        recentOvers: normalizedLiveOvers,
+        totalLegalBalls: totalLegalFromState,
+        ballsPerOver: bpo,
+        liveBallEventCallout: liveEvCallout,
+      });
+      const liveOvers = reconciledLiveOvers.overs || normalizedLiveOvers;
       const res: OverItem[] = [];
       const len = liveOvers.length;
       if (len >= 2) {
@@ -1684,7 +1697,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     }
 
     return resultOvers;
-  }, [match.history, match.liveRecentBalls, match.liveRecentOvers, match.balls, ballsPerOver, isT2Batting, t1ScoreParts, t2ScoreParts]);
+  }, [match.history, match.liveRecentBalls, match.liveRecentOvers, match.liveBallEvent, match.balls, ballsPerOver, isT2Batting, t1ScoreParts, t2ScoreParts]);
 
   const sanitizeStatusStr = (raw?: string): string => {
     if (!raw) return '';

@@ -163,7 +163,8 @@ import {
   resolveActiveBatterIndices,
   mergeLiveBatsmenIntoStats,
   applyBallToBattingStats,
-  applyBallToBowlingStats
+  applyBallToBowlingStats,
+  reconcileRecentOversWithBallCount
 } from './utils/batterStatsSync';
 import { 
   MatchCountdownHero, 
@@ -6692,6 +6693,25 @@ export default function App() {
         // Detect latest ball symbol from live feed
         const scoreDelta = (typeof live.score === 'number' && typeof prev.score === 'number') ? (live.score - prev.score) : 0;
         const wicketDelta = (typeof live.wickets === 'number' && typeof prev.wickets === 'number') ? (live.wickets - prev.wickets) : 0;
+
+        if (Array.isArray(next.liveRecentOvers) && next.liveRecentOvers.length > 0 && next.balls > 0 && (!isUpcNow || matchHasLocalCrkProgress)) {
+          const derivedBallFromDelta =
+            prev.balls + 1 === next.balls &&
+            Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam))
+              ? (wicketDelta > 0 ? 'W' : (scoreDelta > 0 ? String(scoreDelta) : '.'))
+              : undefined;
+          const ovReconciled = reconcileRecentOversWithBallCount({
+            recentOvers: next.liveRecentOvers,
+            totalLegalBalls: next.balls,
+            ballsPerOver: liveBpo,
+            liveBallEventCallout: next.liveBallEvent,
+            fallbackBallCallout: derivedBallFromDelta,
+          });
+          if (ovReconciled.appendedToken && ovReconciled.overs) {
+            next.liveRecentOvers = ovReconciled.overs;
+            next.liveRecentBalls = [...(next.liveRecentBalls || sanitizedIncomingBalls), ovReconciled.appendedToken];
+          }
+        }
 
         let latestBallSymbol: string | null = (live.lastBallSymbol && String(live.lastBallSymbol) !== '[object Object]') ? String(live.lastBallSymbol) : null;
 

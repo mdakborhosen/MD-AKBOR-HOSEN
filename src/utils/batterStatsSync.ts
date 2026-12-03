@@ -404,3 +404,84 @@ export function applyBallToBowlingStats(params: {
     nextTeamBowlingStats: nextTeamList,
   };
 }
+
+export interface RecentOverEntry {
+  overNumber?: number;
+  balls: string[];
+}
+
+export function reconcileRecentOversWithBallCount(params: {
+  recentOvers?: RecentOverEntry[];
+  totalLegalBalls: number;
+  ballsPerOver: number;
+  liveBallEventCallout?: string;
+  fallbackBallCallout?: string;
+}): {
+  overs?: RecentOverEntry[];
+  appendedToken: string | null;
+} {
+  const {
+    recentOvers,
+    totalLegalBalls,
+    ballsPerOver,
+    liveBallEventCallout,
+    fallbackBallCallout,
+  } = params;
+
+  if (!Array.isArray(recentOvers) || recentOvers.length === 0 || totalLegalBalls <= 0) {
+    return { overs: recentOvers, appendedToken: null };
+  }
+
+  const bpo = ballsPerOver || 6;
+  const completedOv = Math.floor(totalLegalBalls / bpo);
+  const inCurOv = totalLegalBalls % bpo;
+  const expectedCurOverNum = inCurOv > 0 ? completedOv + 1 : completedOv;
+  const expectedLegalCount = inCurOv > 0 ? inCurOv : bpo;
+
+  const isRebowled = (s: string) =>
+    /^(?:WD(?:\+\d+|\+W)?|NB(?:\+\d+|\+W)?(?:\s*🔥)?)$/i.test(String(s || '').trim());
+
+  const isConcreteLegal = (s?: string): s is string => {
+    const tok = String(s || '').trim();
+    if (!tok || isRebowled(tok)) return false;
+    if (/^(?:ball|over|ov|boundary\s*check|third\s*umpire|drinks|timeout|innings\s*break)$/i.test(tok)) {
+      return false;
+    }
+    return /^(?:\.|0|[1-6]|(?:W|C|B|LBW|RO|R|ST|HW|RET|Wkt|Wickets|Caught|Bowled|Run\s*Out|Stumped|Hit\s*Wicket|Retired\s*Out)(?:\+\d+)?|\d+(?:lb|b)|(?:Leg\s*Bye|Bye)(?:\s+\d+)?)$/i.test(tok);
+  };
+
+  const rawEventTrim = String(liveBallEventCallout || '').trim();
+  const appendCandidate = isConcreteLegal(rawEventTrim)
+    ? rawEventTrim
+    : (!isRebowled(rawEventTrim) && isConcreteLegal(fallbackBallCallout) ? fallbackBallCallout.trim() : null);
+
+  if (!appendCandidate) {
+    return { overs: recentOvers, appendedToken: null };
+  }
+
+  const overs = recentOvers.map((o) => ({
+    ...o,
+    balls: [...(o.balls || [])],
+  }));
+  const lastOv = overs[overs.length - 1];
+
+  if (
+    lastOv &&
+    (lastOv.overNumber === expectedCurOverNum || (lastOv.overNumber === undefined && expectedLegalCount > 1))
+  ) {
+    const curLegal = lastOv.balls.filter((b) => !isRebowled(b)).length;
+    if (curLegal === expectedLegalCount - 1) {
+      lastOv.overNumber = expectedCurOverNum;
+      lastOv.balls.push(appendCandidate);
+      return { overs, appendedToken: appendCandidate };
+    }
+  } else if (expectedLegalCount === 1 && lastOv && lastOv.overNumber === expectedCurOverNum - 1) {
+    overs.push({
+      overNumber: expectedCurOverNum,
+      balls: [appendCandidate],
+    });
+    return { overs: overs.slice(-2), appendedToken: appendCandidate };
+  }
+
+  return { overs: recentOvers, appendedToken: null };
+}

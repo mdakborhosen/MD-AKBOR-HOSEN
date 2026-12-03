@@ -8459,6 +8459,7 @@ export default function App() {
     showAnimation: false
   });
   const celebrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flickerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevCelebrationMatchRef = useRef<MatchState | null>(null);
 
   const dismissCelebration = useCallback(() => {
@@ -8492,6 +8493,9 @@ export default function App() {
       if (celebrationTimerRef.current) {
         clearTimeout(celebrationTimerRef.current);
       }
+      if (flickerTimerRef.current) {
+        clearTimeout(flickerTimerRef.current);
+      }
     };
   }, []);
 
@@ -8503,6 +8507,23 @@ export default function App() {
       dismissCelebration();
       return;
     }
+
+    if (
+      prevMatch.score !== match.score ||
+      prevMatch.wickets !== match.wickets ||
+      prevMatch.footballScore1 !== match.footballScore1 ||
+      prevMatch.footballScore2 !== match.footballScore2
+    ) {
+      if (flickerTimerRef.current) {
+        clearTimeout(flickerTimerRef.current);
+      }
+      setScoreFlicker(true);
+      flickerTimerRef.current = setTimeout(() => {
+        setScoreFlicker(false);
+        flickerTimerRef.current = null;
+      }, 650);
+    }
+
     if (!displayConfigs.showAnimations) return;
     const detected = detectCricketCelebration(prevMatch, match, lang);
     if (detected) {
@@ -17573,21 +17594,23 @@ export default function App() {
                                         </button>
                                       </div>
 
-                                      <div className="flex items-baseline cursor-pointer">
+                                      <div className="flex items-baseline cursor-pointer tabular-nums">
                                         <motion.span 
                                           key={`score-m1-${match.score}`}
-                                          initial={{ y: 10, opacity: 0 }}
-                                          animate={{ y: 0, opacity: 1 }}
-                                          className="font-black tracking-tighter group-hover:text-indigo-400 transition-colors leading-none text-[3.5rem] md:text-[7.5rem]"
+                                          initial={{ scale: 1.15, opacity: 0.65, filter: 'brightness(1.35)' }}
+                                          animate={{ scale: [1.15, 0.98, 1], opacity: [0.65, 1, 0.84, 1], filter: ['brightness(1.35)', 'brightness(1)'] }}
+                                          transition={{ duration: 0.4, ease: 'easeOut' }}
+                                          className="inline-block origin-bottom font-black tracking-tighter group-hover:text-indigo-400 transition-colors leading-none text-[3.5rem] md:text-[7.5rem]"
                                         >
                                           {match.score}
                                         </motion.span>
                                         <span className="font-light text-slate-600 mx-1 text-[2.5rem] md:text-[6.5rem]">/</span>
                                         <motion.span 
                                           key={`wickets-m1-${match.wickets}`}
-                                          initial={{ scale: 0.8, opacity: 0 }}
-                                          animate={{ scale: 1, opacity: 1 }}
-                                          className="font-bold text-indigo-400 leading-none text-[2.5rem] md:text-[6rem]"
+                                          initial={{ scale: 1.24, opacity: 0.6, color: '#fb7185', filter: 'brightness(1.4)' }}
+                                          animate={{ scale: [1.24, 0.96, 1], opacity: [0.6, 1, 0.8, 1], color: ['#fb7185', '#818cf8'], filter: ['brightness(1.4)', 'brightness(1)'] }}
+                                          transition={{ duration: 0.44, ease: 'easeOut' }}
+                                          className="inline-block origin-bottom font-bold text-indigo-400 leading-none text-[2.5rem] md:text-[6rem]"
                                         >
                                           {match.wickets}
                                         </motion.span>

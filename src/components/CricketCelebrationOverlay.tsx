@@ -1,6 +1,6 @@
-import React from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Award, Crown, Flame, Hand, ShieldAlert, Trophy, UserMinus, X } from 'lucide-react';
+import React, { useEffect, useRef } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { Award, Crown, Film, Flame, Hand, ShieldAlert, Trophy, UserMinus, X } from 'lucide-react';
 import { BallEvent, BowlerStats, MatchState, PlayerStats } from '../types';
 import { BallNumberWordLogo } from './BallNumberWordLogo';
 import { toBengaliDigits } from './MatchCountdown';
@@ -210,7 +210,6 @@ export function detectCricketCelebration(
   const newestEvent: BallEvent | undefined =
     nextHistoryLen > prevHistoryLen ? next.history?.[0] : undefined;
 
-  // Determine ball boundary runs & wicket context on the latest transition
   const scoreDelta = nextScore - prevScore;
   const wktDelta = nextWkts - prevWkts;
 
@@ -359,7 +358,6 @@ export function detectCricketCelebration(
   }
 
   // 4. PRIORITY 4: RUN MILESTONES (50, 100, 150, 200, 250, 300, 350...)
-  // Check both Batter milestones AND Team milestones (any multiple of 50)
   const prevBatters = getActiveBattingList(prev);
   const nextBatters = getActiveBattingList(next);
   let bestPlayerMilestone: { milestone: number; player: PlayerStats } | null = null;
@@ -497,6 +495,401 @@ export function detectCricketCelebration(
   return null;
 }
 
+/**
+ * 60fps HTML5 Canvas Broadcast Video Sequence Renderer
+ * Renders multi-stage stadium trajectories, 3D-perspective pitch/stumps shatter,
+ * boundary shocks, hat-trick triple strikes, and fireworks celebrations.
+ */
+interface CelebrationVideoCanvasProps {
+  type: CelebrationType;
+  wicketType?: string;
+  milestoneRuns?: number;
+  eventKey?: string;
+}
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
+  decay: number;
+  color: string;
+}
+
+const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
+  type,
+  wicketType,
+  eventKey
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !type) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const startTime = performance.now();
+    const particles: Particle[] = [];
+
+    const spawnBurst = (cx: number, cy: number, count: number, palette: string[], speedMax = 4.2) => {
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
+        const speed = 1.1 + Math.random() * speedMax;
+        particles.push({
+          x: cx,
+          y: cy,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 0.6,
+          size: 1.5 + Math.random() * 2.5,
+          alpha: 1,
+          decay: 0.014 + Math.random() * 0.015,
+          color: palette[i % palette.length]
+        });
+      }
+    };
+
+    let burstFired1 = false;
+    let burstFired2 = false;
+    let burstFired3 = false;
+
+    const renderFrame = (now: number) => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(240, rect.width || 320);
+      const h = Math.max(150, rect.height || 180);
+
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+
+      const elapsed = (now - startTime) / 1000;
+      const loopDur = type === 'hat_trick' || type === 'five_wickets' || type === 'ten_wickets' || type === 'milestone_runs' ? 3.8 : 2.6;
+      const p = (elapsed % loopDur) / loopDur;
+
+      // 1. Stadium turf / night sky gradient backdrop
+      const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.35, 10, w * 0.5, h * 0.5, w * 0.72);
+      if (type === 'four') {
+        bgGrad.addColorStop(0, '#064e3b');
+        bgGrad.addColorStop(0.65, '#022c22');
+        bgGrad.addColorStop(1, '#020617');
+      } else if (type === 'six') {
+        bgGrad.addColorStop(0, '#4c1d95');
+        bgGrad.addColorStop(0.65, '#1e1b4b');
+        bgGrad.addColorStop(1, '#020617');
+      } else if (type === 'milestone_runs') {
+        bgGrad.addColorStop(0, '#78350f');
+        bgGrad.addColorStop(0.6, '#1e1b4b');
+        bgGrad.addColorStop(1, '#020617');
+      } else {
+        bgGrad.addColorStop(0, '#450a0a');
+        bgGrad.addColorStop(0.65, '#1c0a18');
+        bgGrad.addColorStop(1, '#020617');
+      }
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Broadcast stadium floodlight sweep beams
+      for (let b = 0; b < 3; b++) {
+        const beamX = w * (0.2 + b * 0.3) + Math.sin(elapsed * 1.4 + b * 2) * 26;
+        const beamGrad = ctx.createLinearGradient(beamX, 0, w * 0.5, h);
+        beamGrad.addColorStop(0, 'rgba(255,255,255,0.12)');
+        beamGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(beamX - 18, 0);
+        ctx.lineTo(beamX + 18, 0);
+        ctx.lineTo(w * 0.5 + 48, h);
+        ctx.lineTo(w * 0.5 - 48, h);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Subtle stadium grass rings
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(w * 0.5, h * 0.68, w * 0.44, h * 0.28, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Perspective Pitch Strip
+      ctx.fillStyle = 'rgba(217, 179, 130, 0.16)';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.44, h * 0.36);
+      ctx.lineTo(w * 0.56, h * 0.36);
+      ctx.lineTo(w * 0.67, h * 0.94);
+      ctx.lineTo(w * 0.33, h * 0.94);
+      ctx.closePath();
+      ctx.fill();
+
+      // Crease lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(w * 0.35, h * 0.82);
+      ctx.lineTo(w * 0.65, h * 0.82);
+      ctx.stroke();
+
+      // Scene choreography by celebration type
+      if (type === 'four') {
+        // Boundary LED rope along right/bottom arc
+        ctx.strokeStyle = p > 0.52 ? '#34d399' : '#10b981';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.12, h * 0.86);
+        ctx.quadraticCurveTo(w * 0.55, h * 0.92, w * 0.9, h * 0.32);
+        ctx.stroke();
+
+        // Racing ball to boundary
+        const tBall = Math.min(1, p / 0.62);
+        const bx = w * 0.22 + (w * 0.86 - w * 0.22) * Math.pow(tBall, 0.85);
+        const by = h * 0.72 + (h * 0.36 - h * 0.72) * tBall + Math.sin(tBall * Math.PI * 3) * (1 - tBall) * 8;
+
+        // Glowing trail
+        const trailGrad = ctx.createLinearGradient(w * 0.22, h * 0.72, bx, by);
+        trailGrad.addColorStop(0, 'rgba(16,185,129,0)');
+        trailGrad.addColorStop(1, 'rgba(52,211,153,0.9)');
+        ctx.strokeStyle = trailGrad;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(w * 0.22, h * 0.72);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+
+        // Cricket ball
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (p >= 0.58 && !burstFired1) {
+          burstFired1 = true;
+          spawnBurst(w * 0.86, h * 0.36, 26, ['#34d399', '#6ee7b7', '#22d3ee', '#ffffff'], 4.5);
+        }
+        if (p < 0.2) burstFired1 = false;
+      } else if (type === 'six') {
+        // Lofted parabolic rocket arc over the stadium rope
+        const tArc = Math.min(1, p / 0.65);
+        const startX = w * 0.16;
+        const startY = h * 0.78;
+        const ctrlX = w * 0.52;
+        const ctrlY = -h * 0.08;
+        const endX = w * 0.86;
+        const endY = h * 0.22;
+
+        // Trajectory dashed preview
+        ctx.strokeStyle = 'rgba(192,132,252,0.55)';
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(startX, startY);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const bx = (1 - tArc) * (1 - tArc) * startX + 2 * (1 - tArc) * tArc * ctrlX + tArc * tArc * endX;
+        const by = (1 - tArc) * (1 - tArc) * startY + 2 * (1 - tArc) * tArc * ctrlY + tArc * tArc * endY;
+
+        // Comet glow
+        ctx.shadowColor = '#f59e0b';
+        ctx.shadowBlur = 14;
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.arc(bx, by, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        if (p >= 0.62 && !burstFired1) {
+          burstFired1 = true;
+          spawnBurst(endX, endY, 34, ['#f59e0b', '#e879f9', '#a78bfa', '#ffffff'], 5);
+        }
+        if (p < 0.2) burstFired1 = false;
+      } else if (type === 'wicket' || type === 'hat_trick') {
+        const wtLow = (wicketType || '').toLowerCase();
+        const isHatTrick = type === 'hat_trick';
+        const strikeMoment = isHatTrick ? 0.35 : 0.48;
+        const impact = Math.max(0, Math.min(1, (p - strikeMoment) / 0.4));
+
+        // 3 Stumps center
+        const sx = w * 0.5;
+        const sy = h * 0.78;
+        const stumpOffsets = [-11, 0, 11];
+
+        stumpOffsets.forEach((off, idx) => {
+          ctx.save();
+          const spreadAngle = idx === 0 ? -0.58 * impact : idx === 2 ? 0.62 * impact : 0.14 * impact;
+          const flyY = idx === 1 ? -14 * impact : -5 * impact;
+          ctx.translate(sx + off + off * impact * 1.1, sy + flyY);
+          ctx.rotate(spreadAngle);
+          ctx.fillStyle = impact > 0.05 ? '#fca5a5' : '#fde68a';
+          ctx.fillRect(-2.2, -38, 4.4, 38);
+          // Zing bail LED top
+          ctx.fillStyle = impact > 0.05 ? '#ef4444' : '#f59e0b';
+          ctx.fillRect(-2.2, -38, 4.4, 6);
+          ctx.restore();
+        });
+
+        // Flying bails
+        ctx.save();
+        ctx.fillStyle = '#fbbf24';
+        ctx.translate(sx - 6 - impact * 34, sy - 40 - impact * 28);
+        ctx.rotate(-impact * 4);
+        ctx.fillRect(-5, -2, 10, 3.5);
+        ctx.restore();
+
+        ctx.save();
+        ctx.fillStyle = '#fbbf24';
+        ctx.translate(sx + 6 + impact * 36, sy - 40 - impact * 32);
+        ctx.rotate(impact * 4.5);
+        ctx.fillRect(-5, -2, 10, 3.5);
+        ctx.restore();
+
+        // Fast incoming ball along pitch
+        const ballProg = Math.min(1, p / strikeMoment);
+        const bx = w * 0.15 + (sx - w * 0.15) * ballProg;
+        const by = h * 0.44 + (sy - 18 - h * 0.44) * ballProg;
+        if (p <= strikeMoment + 0.08) {
+          ctx.strokeStyle = 'rgba(239,68,68,0.85)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(w * 0.15, h * 0.44);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.arc(bx, by, 5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // LBW Hawk-Eye target reticle
+        if (wtLow.includes('lbw') || wtLow.includes('এলবিডব্লিউ')) {
+          ctx.strokeStyle = 'rgba(239,68,68,0.85)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(sx, sy - 18, 12 + Math.sin(elapsed * 8) * 3, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        if (isHatTrick) {
+          if (p >= 0.22 && !burstFired1) {
+            burstFired1 = true;
+            spawnBurst(w * 0.3, h * 0.48, 20, ['#fbbf24', '#ef4444', '#ffffff'], 4);
+          }
+          if (p >= 0.48 && !burstFired2) {
+            burstFired2 = true;
+            spawnBurst(w * 0.5, h * 0.42, 26, ['#fbbf24', '#fb7185', '#ffffff'], 4.8);
+          }
+          if (p >= 0.72 && !burstFired3) {
+            burstFired3 = true;
+            spawnBurst(w * 0.7, h * 0.48, 26, ['#f59e0b', '#f43f5e', '#ffffff'], 4.8);
+          }
+          if (p < 0.15) {
+            burstFired1 = false;
+            burstFired2 = false;
+            burstFired3 = false;
+          }
+        } else {
+          if (p >= strikeMoment && !burstFired1) {
+            burstFired1 = true;
+            spawnBurst(sx, sy - 20, 26, ['#ef4444', '#f59e0b', '#ffffff'], 4.2);
+          }
+          if (p < 0.2) burstFired1 = false;
+        }
+      } else if (type === 'five_wickets' || type === 'ten_wickets') {
+        const count = type === 'ten_wickets' ? 10 : 5;
+        const cx = w * 0.5;
+        const cy = h * 0.48;
+        const radius = Math.min(w, h) * 0.3;
+
+        for (let i = 0; i < count; i++) {
+          const angle = (Math.PI * 2 * i) / count + elapsed * 1.1;
+          const ox = cx + Math.cos(angle) * radius;
+          const oy = cy + Math.sin(angle) * (radius * 0.65);
+
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.arc(ox, oy, 5, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
+
+        if (Math.floor(elapsed * 2) > Math.floor((elapsed - 0.016) * 2)) {
+          spawnBurst(
+            w * (0.25 + Math.random() * 0.5),
+            h * (0.22 + Math.random() * 0.35),
+            16,
+            ['#ef4444', '#fbbf24', '#fb7185', '#ffffff'],
+            3.5
+          );
+        }
+      } else if (type === 'milestone_runs') {
+        // Championship fireworks + sweeping bat arc
+        if (p >= 0.15 && !burstFired1) {
+          burstFired1 = true;
+          spawnBurst(w * 0.26, h * 0.34, 28, ['#fbbf24', '#fde047', '#ffffff', '#f59e0b'], 4.6);
+        }
+        if (p >= 0.45 && !burstFired2) {
+          burstFired2 = true;
+          spawnBurst(w * 0.74, h * 0.3, 30, ['#fbbf24', '#34d399', '#ffffff', '#f97316'], 4.8);
+        }
+        if (p >= 0.75 && !burstFired3) {
+          burstFired3 = true;
+          spawnBurst(w * 0.5, h * 0.24, 34, ['#fde047', '#f59e0b', '#ffffff', '#fb7185'], 5.2);
+        }
+        if (p < 0.1) {
+          burstFired1 = false;
+          burstFired2 = false;
+          burstFired3 = false;
+        }
+      }
+
+      // Render physics particles
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const pt = particles[i];
+        pt.x += pt.vx;
+        pt.y += pt.vy;
+        pt.vy += 0.06; // gravity
+        pt.alpha -= pt.decay;
+        if (pt.alpha <= 0) {
+          particles.splice(i, 1);
+          continue;
+        }
+        ctx.globalAlpha = Math.max(0, pt.alpha);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      ctx.restore();
+      rafId = requestAnimationFrame(renderFrame);
+    };
+
+    rafId = requestAnimationFrame(renderFrame);
+    return () => cancelAnimationFrame(rafId);
+  }, [type, wicketType, eventKey]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+      aria-hidden="true"
+    />
+  );
+};
+
 interface CricketCelebrationOverlayProps {
   celebration: CelebrationState;
   lang: 'en' | 'bn';
@@ -534,6 +927,12 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
   onDismiss
 }) => {
   const isActive = Boolean(celebration.visible && celebration.showAnimation && celebration.type);
+  const isMajorMilestone =
+    celebration.type === 'hat_trick' ||
+    celebration.type === 'five_wickets' ||
+    celebration.type === 'ten_wickets' ||
+    celebration.type === 'milestone_runs';
+  const durationSec = isMajorMilestone ? 4.2 : 2.8;
 
   const getTheme = () => {
     switch (celebration.type) {
@@ -545,7 +944,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-emerald-200 via-emerald-400 to-teal-500',
           accentBg: 'bg-emerald-500',
           chipBg: 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200',
-          particleColor: 'bg-emerald-400'
+          particleColor: 'bg-emerald-400',
+          barColor: 'bg-emerald-400'
         };
       case 'six':
         return {
@@ -555,7 +955,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-amber-200 via-fuchsia-300 to-violet-500',
           accentBg: 'bg-violet-500',
           chipBg: 'bg-violet-500/15 border-violet-400/40 text-violet-200',
-          particleColor: 'bg-violet-400'
+          particleColor: 'bg-violet-400',
+          barColor: 'bg-fuchsia-400'
         };
       case 'hat_trick':
         return {
@@ -565,7 +966,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-amber-200 via-rose-400 to-red-600',
           accentBg: 'bg-rose-500',
           chipBg: 'bg-rose-500/20 border-amber-400/50 text-amber-200',
-          particleColor: 'bg-amber-400'
+          particleColor: 'bg-amber-400',
+          barColor: 'bg-amber-400'
         };
       case 'five_wickets':
         return {
@@ -575,7 +977,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-red-200 via-rose-400 to-red-600',
           accentBg: 'bg-red-500',
           chipBg: 'bg-red-500/20 border-red-400/40 text-red-100',
-          particleColor: 'bg-red-400'
+          particleColor: 'bg-red-400',
+          barColor: 'bg-red-400'
         };
       case 'ten_wickets':
         return {
@@ -585,7 +988,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-amber-200 via-red-400 to-rose-600',
           accentBg: 'bg-red-600',
           chipBg: 'bg-red-600/25 border-amber-400/50 text-amber-100',
-          particleColor: 'bg-red-400'
+          particleColor: 'bg-red-400',
+          barColor: 'bg-red-500'
         };
       case 'milestone_runs':
         return {
@@ -595,7 +999,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-yellow-100 via-amber-300 to-amber-500',
           accentBg: 'bg-amber-400',
           chipBg: 'bg-amber-500/20 border-amber-400/50 text-amber-100',
-          particleColor: 'bg-amber-300'
+          particleColor: 'bg-amber-300',
+          barColor: 'bg-amber-400'
         };
       case 'wicket':
       default:
@@ -606,7 +1011,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           gradientText: 'from-rose-200 via-red-400 to-red-700',
           accentBg: 'bg-red-500',
           chipBg: 'bg-red-500/20 border-red-400/40 text-red-100',
-          particleColor: 'bg-red-400'
+          particleColor: 'bg-red-400',
+          barColor: 'bg-red-500'
         };
     }
   };
@@ -617,7 +1023,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
     const wtLow = (celebration.wicketType || '').toLowerCase();
     if (wtLow.includes('lbw') || wtLow.includes('এলবিডব্লিউ')) {
       return (
-        <div className="relative flex flex-col items-center justify-center w-24 h-24">
+        <div className="relative flex flex-col items-center justify-center w-24 h-24 z-10">
           <motion.div
             initial={{ y: 24, opacity: 0 }}
             animate={{ y: [-4, -12, -4], opacity: 1 }}
@@ -627,28 +1033,30 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
             <div className="w-4 h-12 bg-white rounded-t-full border-2 border-red-500 shadow-lg" />
             <div className="w-10 h-8 bg-white rounded-b-xl border-x-2 border-b-2 border-red-500 shadow-md -mt-1" />
           </motion.div>
-          <span className="mt-1 text-[10px] font-black tracking-widest text-red-300 uppercase">OUT!</span>
+          <span className="mt-1 text-[10px] font-black tracking-widest text-red-200 uppercase drop-shadow">
+            LBW • OUT!
+          </span>
         </div>
       );
     }
 
     if (wtLow.includes('caught') || wtLow.includes('ক্যাচ')) {
       return (
-        <div className="relative flex items-center justify-center gap-3 w-24 h-24">
+        <div className="relative flex items-center justify-center gap-3 w-24 h-24 z-10">
           <motion.div
             animate={{ rotate: [-22, -4, -22], y: [0, -3, 0] }}
             transition={{ duration: 0.55, repeat: Infinity }}
           >
-            <Hand size={38} className="text-red-400" />
+            <Hand size={38} className="text-red-300 drop-shadow-lg" />
           </motion.div>
           <motion.div
             animate={{ rotate: [22, 4, 22], y: [0, -3, 0] }}
             transition={{ duration: 0.55, repeat: Infinity }}
           >
-            <Hand size={38} className="text-red-400 -scale-x-100" />
+            <Hand size={38} className="text-red-300 -scale-x-100 drop-shadow-lg" />
           </motion.div>
           <motion.div
-            className="absolute top-1 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-red-500 border border-white/70 shadow-lg"
+            className="absolute top-1 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-red-500 border border-white/80 shadow-lg"
             animate={{ y: [0, 34, 28], scale: [0.8, 1.15, 1] }}
             transition={{ duration: 0.9, repeat: Infinity, ease: 'easeOut' }}
           />
@@ -656,28 +1064,25 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
       );
     }
 
-    // Stumps & flying bails for Bowled, Stumped, Run Out, Hit Wicket, or general Wicket
     return (
-      <div className="relative flex items-center justify-center w-28 h-24 pt-4">
+      <div className="relative flex items-center justify-center w-28 h-24 pt-4 z-10">
         {wtLow.includes('run out') || wtLow.includes('রান আউট') ? (
           <motion.div
-            className="absolute bottom-2 w-28 h-[2px] bg-white/60"
+            className="absolute bottom-2 w-28 h-[2px] bg-white/75"
             initial={{ scaleX: 0 }}
             animate={{ scaleX: 1 }}
           />
         ) : null}
-        {/* Flying Bails */}
         <motion.div
-          className="absolute top-3 left-6 w-4 h-1.5 rounded-full bg-amber-300"
-          animate={{ x: [-4, -18], y: [0, -14], rotate: [-10, -55], opacity: [1, 0.2, 1] }}
+          className="absolute top-3 left-6 w-4 h-1.5 rounded-full bg-amber-300 shadow"
+          animate={{ x: [-4, -18], y: [0, -14], rotate: [-10, -55], opacity: [1, 0.35, 1] }}
           transition={{ duration: 0.65, repeat: Infinity, repeatType: 'reverse' }}
         />
         <motion.div
-          className="absolute top-3 right-6 w-4 h-1.5 rounded-full bg-amber-300"
-          animate={{ x: [4, 18], y: [0, -16], rotate: [10, 60], opacity: [1, 0.2, 1] }}
+          className="absolute top-3 right-6 w-4 h-1.5 rounded-full bg-amber-300 shadow"
+          animate={{ x: [4, 18], y: [0, -16], rotate: [10, 60], opacity: [1, 0.35, 1] }}
           transition={{ duration: 0.65, repeat: Infinity, repeatType: 'reverse' }}
         />
-        {/* 3 Wooden Stumps */}
         <div className="flex gap-2.5 items-end">
           {[0, 1, 2].map(i => (
             <motion.div
@@ -691,11 +1096,10 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
             />
           ))}
         </div>
-        {/* Red leather ball impact */}
         <motion.div
-          className="absolute w-4 h-4 rounded-full bg-red-600 border border-white/60 shadow-lg"
+          className="absolute w-4 h-4 rounded-full bg-red-600 border border-white/80 shadow-lg"
           initial={{ x: -55, y: -4, opacity: 0.9 }}
-          animate={{ x: [ -48, 0 ], y: [ -8, 6 ], opacity: [1, 1, 0] }}
+          animate={{ x: [-48, 0], y: [-8, 6], opacity: [1, 1, 0] }}
           transition={{ duration: 0.75, repeat: Infinity, ease: 'easeOut' }}
         />
       </div>
@@ -705,11 +1109,11 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
   const renderHeroVisual = () => {
     if (celebration.type === 'four') {
       return (
-        <div className="flex flex-col items-center gap-2">
+        <div className="relative z-10 flex flex-col items-center gap-2">
           <motion.div
             animate={{ scale: [1, 1.12, 1] }}
             transition={{ duration: 0.6, repeat: Infinity }}
-            className="filter drop-shadow-[0_0_25px_rgba(16,185,129,0.7)]"
+            className="filter drop-shadow-[0_0_25px_rgba(16,185,129,0.75)]"
           >
             <BallNumberWordLogo value={4} size="hero" animated={true} />
           </motion.div>
@@ -717,7 +1121,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
             initial={{ scaleX: 0 }}
             animate={{ scaleX: 1 }}
             transition={{ duration: 0.45, ease: 'easeOut' }}
-            className="h-1 w-40 rounded-full bg-gradient-to-r from-transparent via-emerald-400 to-transparent"
+            className="h-1 w-40 rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent"
           />
         </div>
       );
@@ -725,7 +1129,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
 
     if (celebration.type === 'six') {
       return (
-        <div className="relative flex flex-col items-center gap-2">
+        <div className="relative z-10 flex flex-col items-center gap-2">
           <svg
             viewBox="0 0 180 46"
             className="w-40 h-10 -mb-2 overflow-visible"
@@ -752,7 +1156,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           <motion.div
             animate={{ scale: [1, 1.16, 1], rotate: [0, 4, -4, 0] }}
             transition={{ duration: 0.55, repeat: Infinity }}
-            className="filter drop-shadow-[0_0_28px_rgba(139,92,246,0.75)]"
+            className="filter drop-shadow-[0_0_28px_rgba(139,92,246,0.8)]"
           >
             <BallNumberWordLogo value={6} size="hero" animated={true} />
           </motion.div>
@@ -766,7 +1170,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
 
     if (celebration.type === 'hat_trick') {
       return (
-        <div className="flex flex-col items-center gap-3">
+        <div className="relative z-10 flex flex-col items-center gap-3">
           <motion.div
             animate={{ y: [0, -6, 0], rotate: [-4, 4, -4] }}
             transition={{ duration: 0.9, repeat: Infinity }}
@@ -796,12 +1200,12 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
     if (celebration.type === 'five_wickets') {
       const fiveLabel = lang === 'bn' ? '৫' : '5';
       return (
-        <div className="flex flex-col items-center gap-2.5">
+        <div className="relative z-10 flex flex-col items-center gap-2.5">
           <div className="relative flex items-center justify-center">
             <motion.div
               animate={{ scale: [1, 1.08, 1] }}
               transition={{ duration: 0.7, repeat: Infinity }}
-              className="text-7xl md:text-8xl font-black font-mono tabular-nums tracking-tighter bg-clip-text text-transparent bg-gradient-to-b from-white via-red-300 to-red-600 drop-shadow-[0_6px_24px_rgba(239,68,68,0.6)]"
+              className="text-7xl md:text-8xl font-black font-mono tabular-nums tracking-tighter bg-clip-text text-transparent bg-gradient-to-b from-white via-red-300 to-red-600 drop-shadow-[0_6px_24px_rgba(239,68,68,0.65)]"
             >
               {fiveLabel}W
             </motion.div>
@@ -826,7 +1230,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
     if (celebration.type === 'ten_wickets') {
       const tenLabel = lang === 'bn' ? '১০' : '10';
       return (
-        <div className="flex flex-col items-center gap-2.5">
+        <div className="relative z-10 flex flex-col items-center gap-2.5">
           <div className="flex items-center gap-2">
             <motion.div
               animate={{ rotate: [0, -10, 10, 0], scale: [1, 1.1, 1] }}
@@ -861,7 +1265,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
       const msDisplay = lang === 'bn' ? toBengaliDigits(ms) : String(ms);
       const isCenturyOrMore = ms >= 100;
       return (
-        <div className="flex flex-col items-center gap-2">
+        <div className="relative z-10 flex flex-col items-center gap-2">
           <motion.div
             animate={{ y: [0, -5, 0], scale: [1, 1.08, 1] }}
             transition={{ duration: 0.9, repeat: Infinity }}
@@ -887,7 +1291,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
 
     if (celebration.type === 'over') {
       return (
-        <div className="flex flex-col items-center justify-center p-2">
+        <div className="relative z-10 flex flex-col items-center justify-center p-2">
           <div className="text-[10px] font-black text-indigo-300 uppercase tracking-[0.25em] mb-1">
             {t.overCompleted || 'Over Completed'}
           </div>
@@ -916,7 +1320,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
       );
     }
 
-    return <UserMinus size={56} className="text-red-500" />;
+    return <UserMinus size={56} className="relative z-10 text-red-500" />;
   };
 
   const getMainTitle = (): string => {
@@ -949,15 +1353,15 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
   const getHeaderKicker = (): string => {
     switch (celebration.type) {
       case 'four':
-        return lang === 'bn' ? 'বাউন্ডারি' : 'BOUNDARY';
+        return lang === 'bn' ? 'বাউন্ডারি রিপ্লে' : 'BOUNDARY REPLAY';
       case 'six':
-        return lang === 'bn' ? 'ম্যাক্সিমাম' : 'MAXIMUM';
+        return lang === 'bn' ? 'ম্যাক্সিমাম রিপ্লে' : 'MAXIMUM REPLAY';
       case 'wicket':
         return lang === 'bn' ? 'উইকেটের পতন' : 'WICKET FALLS';
       case 'hat_trick':
-        return lang === 'bn' ? 'ঐতিহাসিক বোলিং' : 'TRIPLE STRIKE';
+        return lang === 'bn' ? 'ঐতিহাসিক হ্যাটট্রিক' : 'TRIPLE STRIKE';
       case 'five_wickets':
-        return lang === 'bn' ? 'বোলিং মাইলস্টোন' : 'FIVE-WICKET MILESTONE';
+        return lang === 'bn' ? 'বোলিং মাইলস্টোন' : 'FIVE-WICKET HAUL';
       case 'ten_wickets':
         return lang === 'bn' ? 'ইনিংস সমাপ্তি' : 'INNINGS ALL OUT';
       case 'milestone_runs':
@@ -984,12 +1388,12 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/65 backdrop-blur-md p-4 overflow-hidden pointer-events-none select-none"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4 overflow-hidden pointer-events-none select-none"
         >
           {/* Ambient radial glow */}
           <motion.div
             initial={{ scale: 0.4, opacity: 0 }}
-            animate={{ scale: [0.8, 1.25, 1.05], opacity: [0.35, 0.7, 0.45] }}
+            animate={{ scale: [0.85, 1.25, 1.05], opacity: [0.35, 0.72, 0.45] }}
             transition={{ duration: 1.6, repeat: Infinity, repeatType: 'reverse' }}
             className={cn(
               'absolute w-72 h-72 md:w-96 md:h-96 rounded-full blur-3xl opacity-40',
@@ -997,18 +1401,18 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
             )}
           />
 
-          {/* Main Broadcast Card */}
+          {/* Main Broadcast Video Card */}
           <motion.div
             initial={
               celebration.type === 'over'
                 ? { y: 80, opacity: 0 }
-                : { scale: 0.55, y: 60, opacity: 0 }
+                : { scale: 0.6, y: 50, opacity: 0 }
             }
             animate={{ scale: 1, y: 0, opacity: 1 }}
-            exit={{ scale: 1.15, opacity: 0 }}
+            exit={{ scale: 1.1, opacity: 0 }}
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
             className={cn(
-              'relative w-full max-w-md rounded-3xl bg-slate-900/95 border px-6 py-7 flex flex-col items-center gap-4 text-center',
+              'relative w-full max-w-md rounded-3xl bg-slate-900/95 border px-5 py-6 flex flex-col items-center gap-3.5 text-center overflow-hidden',
               theme.cardBorder,
               theme.glowColor
             )}
@@ -1018,47 +1422,67 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
               type="button"
               onClick={onDismiss}
               aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Dismiss'}
-              className="pointer-events-auto absolute top-3 right-3 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="pointer-events-auto absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <X size={16} />
             </button>
 
-            {/* Header Kicker */}
-            <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.25em] text-slate-300">
+            {/* Broadcast Header Kicker */}
+            <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.22em] text-slate-300">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/40 text-rose-300 text-[9px] tracking-widest">
+                <Film size={10} />
+                <span>{lang === 'bn' ? 'ভিডিও রিপ্লে' : 'VIDEO'}</span>
+              </span>
               {celebration.type === 'hat_trick' || celebration.type === 'six' ? (
                 <Flame size={14} className="text-amber-400" />
               ) : null}
               <span>{getHeaderKicker()}</span>
             </div>
 
-            {/* Central Visual Frame */}
+            {/* 60fps Video Animation Stage (Canvas Stadium Sequence + Hero Choreography Overlay) */}
             <motion.div
-              initial={{ scale: 0.75, rotate: -6 }}
-              animate={{ scale: 1, rotate: 0 }}
-              transition={{ type: 'spring', stiffness: 280, damping: 18, delay: 0.08 }}
+              initial={{ scale: 0.84, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 280, damping: 20, delay: 0.05 }}
               className={cn(
-                'relative w-44 h-40 md:w-52 md:h-44 rounded-3xl bg-slate-950/75 border-2 flex items-center justify-center overflow-hidden',
+                'relative w-full aspect-[16/10] max-w-[360px] rounded-2xl bg-slate-950 border-2 flex items-center justify-center overflow-hidden shadow-2xl',
                 theme.ringBorder
               )}
             >
+              {/* Animated Canvas Video Stream */}
+              <CelebrationVideoCanvas
+                type={celebration.type}
+                wicketType={celebration.wicketType}
+                milestoneRuns={celebration.milestoneRuns}
+                eventKey={celebration.eventKey}
+              />
+
+              {/* Subtle scanline / broadcast lens vignette */}
+              <div
+                className="absolute inset-0 pointer-events-none bg-[radial-gradient(circle_at_center,transparent_45%,rgba(2,6,23,0.72)_100%)]"
+                aria-hidden="true"
+              />
+
+              {/* Top-left Live Telemetry Tag inside video frame */}
+              <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/55 border border-white/15 backdrop-blur-xs">
+                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                <span className="text-[9px] font-mono font-black tracking-wider text-white/90 uppercase">
+                  {lang === 'bn' ? 'হাইলাইট ক্লিপ' : 'BROADCAST CAM'}
+                </span>
+              </div>
+
               {renderHeroVisual()}
 
-              {/* Orbiting Sparks */}
-              {[0, 1, 2, 3].map(idx => (
+              {/* Video Playback Sweep Bar */}
+              <div className="absolute bottom-0 inset-x-0 h-1 bg-white/10 z-20">
                 <motion.div
-                  key={`orbit-${idx}`}
-                  animate={{ rotate: 360 }}
-                  transition={{ duration: 3.2, repeat: Infinity, ease: 'linear', delay: idx * 0.35 }}
-                  className="absolute inset-2 pointer-events-none"
-                >
-                  <div
-                    className={cn(
-                      'w-1.5 h-1.5 rounded-full mx-auto',
-                      theme.particleColor
-                    )}
-                  />
-                </motion.div>
-              ))}
+                  key={`prog-${celebration.eventKey || celebration.type}`}
+                  initial={{ scaleX: 0 }}
+                  animate={{ scaleX: 1 }}
+                  transition={{ duration: durationSec, ease: 'linear' }}
+                  className={cn('h-full w-full origin-left', theme.barColor)}
+                />
+              </div>
             </motion.div>
 
             {/* Primary Title */}
@@ -1068,7 +1492,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
                 animate={{ y: 0, opacity: 1 }}
                 transition={{ delay: 0.14 }}
                 className={cn(
-                  'text-4xl sm:text-5xl md:text-6xl font-black italic tracking-tight leading-none bg-clip-text text-transparent bg-gradient-to-b drop-shadow-[0_8px_20px_rgba(0,0,0,0.65)]',
+                  'text-4xl sm:text-5xl font-black italic tracking-tight leading-none bg-clip-text text-transparent bg-gradient-to-b drop-shadow-[0_8px_20px_rgba(0,0,0,0.65)]',
                   theme.gradientText
                 )}
               >
@@ -1095,13 +1519,13 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
                 </motion.div>
               )}
 
-            {/* Player / Team / Score Context */}
+            {/* Lower-Third Player / Team / Score Context */}
             {(celebration.subLabel || celebration.playerName || celebration.totalScore) && (
               <motion.div
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: 0.22 }}
-                className="text-xs md:text-sm font-bold text-slate-200 font-mono tabular-nums tracking-wide"
+                className="w-full rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2 text-xs md:text-sm font-bold text-slate-200 font-mono tabular-nums tracking-wide"
               >
                 {celebration.subLabel ||
                   [celebration.playerName, celebration.teamName, celebration.totalScore]
@@ -1115,7 +1539,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             {Array.from({ length: 24 }, (_, i) => {
               const angleRad = (i * 15 * Math.PI) / 180;
-              const radius = 170 + (i % 4) * 45;
+              const radius = 175 + (i % 4) * 45;
               return (
                 <motion.div
                   key={`burst-${i}`}

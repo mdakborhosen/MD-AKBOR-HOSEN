@@ -23,12 +23,14 @@ import {
   ArrowLeftRight,
   Trash2,
   BarChart3,
-  User
+  User,
+  ShieldAlert
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { MatchState, PlayerStats, BowlerStats, getShortTeamName } from '../types';
 import { formatMatchDateTimeDisplay, MatchCountdownBadge, toBengaliDigits } from './MatchCountdown';
 import { PerformanceSummaryChart } from './PerformanceSummaryChart';
+import { WicketAnalysisModal } from './WicketAnalysisModal';
 import { WinProbabilityBar } from './WinProbabilityBar';
 import { cn } from '@/lib/utils';
 
@@ -127,6 +129,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   // Which individual player row is expanded for detailed view inside the scorecard dropdown
   const [expandedPlayerKey, setExpandedPlayerKey] = useState<string | null>(null);
   const [showPerformanceSummary, setShowPerformanceSummary] = useState(false);
+  const [showWicketAnalysis, setShowWicketAnalysis] = useState(false);
 
   // Inline editors state
   const [isEditingOversInline, setIsEditingOversInline] = useState(false);
@@ -1077,24 +1080,39 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     );
   };
 
+  const splitRunsAndWickets = (mainScore: string): { runsPart: string; wicketsPart: string | null } => {
+    const slashIdx = mainScore.indexOf('/');
+    if (slashIdx !== -1) {
+      return {
+        runsPart: mainScore.slice(0, slashIdx),
+        wicketsPart: mainScore.slice(slashIdx + 1)
+      };
+    }
+    return { runsPart: mainScore, wicketsPart: null };
+  };
+
   const t1ScoreParts = (() => {
     const trimmed = (team1DisplayScore || '').trim();
     const m = trimmed.match(/^(\d+(?:\/\d+)?)\s*\(([^)]+)\)$/);
-    if (m) return { mainScore: m[1], oversPart: `(${m[2].replace(/\s*ov$/i, '')})` };
-    if (!isT2Batting && !isUpcomingMatch) {
-      return { mainScore: trimmed || `${match.score}/${match.wickets}`, oversPart: `(${oversDisplay})` };
-    }
-    return { mainScore: trimmed || '0/0', oversPart: '' };
+    const mainScore = m
+      ? m[1]
+      : (!isT2Batting && !isUpcomingMatch ? (trimmed || `${match.score}/${match.wickets}`) : (trimmed || '0/0'));
+    const oversPart = m
+      ? `(${m[2].replace(/\s*ov$/i, '')})`
+      : (!isT2Batting && !isUpcomingMatch ? `(${oversDisplay})` : '');
+    return { mainScore, oversPart, ...splitRunsAndWickets(mainScore) };
   })();
 
   const t2ScoreParts = (() => {
     const trimmed = (team2DisplayScore || '').trim();
     const m = trimmed.match(/^(\d+(?:\/\d+)?)\s*\(([^)]+)\)$/);
-    if (m) return { mainScore: m[1], oversPart: `(${m[2].replace(/\s*ov$/i, '')})` };
-    if (isT2Batting && !isUpcomingMatch) {
-      return { mainScore: trimmed || `${match.score}/${match.wickets}`, oversPart: `(${oversDisplay})` };
-    }
-    return { mainScore: trimmed || '0/0', oversPart: '' };
+    const mainScore = m
+      ? m[1]
+      : (isT2Batting && !isUpcomingMatch ? (trimmed || `${match.score}/${match.wickets}`) : (trimmed || '0/0'));
+    const oversPart = m
+      ? `(${m[2].replace(/\s*ov$/i, '')})`
+      : (isT2Batting && !isUpcomingMatch ? `(${oversDisplay})` : '');
+    return { mainScore, oversPart, ...splitRunsAndWickets(mainScore) };
   })();
 
   // Active Batting & Bowling Players for the 3-Column Broadcast Bar (Batter* | Batter | Bowler)
@@ -1990,11 +2008,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 />
               ) : (
                 <div className="flex items-baseline gap-1.5 mt-0.5 flex-wrap">
-                  <motion.span
-                    key={`t1-score-${t1ScoreParts.mainScore}`}
-                    initial={{ scale: 1.18, color: '#34d399' }}
-                    animate={{ scale: 1, color: '#ffffff' }}
-                    transition={{ type: 'spring', stiffness: 500, damping: 26 }}
+                  <div
                     onClick={() => {
                       if (!isT2Batting && !isUpcomingMatch) {
                         onEditTeamScore();
@@ -2003,15 +2017,52 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                         setEditingTeamScoreSide('team1');
                       }
                     }}
-                    className={`font-mono font-black tracking-tight cursor-pointer transition-colors inline-block origin-left ${
+                    className={`font-mono font-black tracking-tight cursor-pointer transition-colors inline-flex items-baseline tabular-nums ${
                       isTeam1YetToBat
                         ? 'text-xs sm:text-sm text-slate-400 hover:text-emerald-300'
                         : 'text-base sm:text-2xl text-white hover:text-emerald-300'
                     }`}
                     title={lang === 'bn' ? `${cleanT1} এর স্কোর এডিট করতে ক্লিক করুন` : `Click to edit ${cleanT1} score`}
                   >
-                    {isTeam1YetToBat ? (lang === 'bn' ? 'Yet to bat' : 'Yet to bat') : t1ScoreParts.mainScore}
-                  </motion.span>
+                    {isTeam1YetToBat ? (
+                      <span>{lang === 'bn' ? 'Yet to bat' : 'Yet to bat'}</span>
+                    ) : (
+                      <>
+                        <motion.span
+                          key={`t1-runs-${t1ScoreParts.runsPart}`}
+                          initial={{ scale: 1.2, opacity: 0.65, filter: 'brightness(1.45)' }}
+                          animate={{
+                            scale: [1.2, 0.97, 1],
+                            opacity: [0.65, 1, 0.82, 1],
+                            filter: ['brightness(1.45)', 'brightness(1)']
+                          }}
+                          transition={{ duration: 0.42, ease: 'easeOut' }}
+                          className="inline-block origin-bottom"
+                        >
+                          {t1ScoreParts.runsPart}
+                        </motion.span>
+                        {t1ScoreParts.wicketsPart !== null && (
+                          <>
+                            <span className="text-slate-400 mx-[1px]">/</span>
+                            <motion.span
+                              key={`t1-wkts-${t1ScoreParts.wicketsPart}`}
+                              initial={{ scale: 1.28, opacity: 0.6, color: '#fb7185', filter: 'brightness(1.45)' }}
+                              animate={{
+                                scale: [1.28, 0.95, 1],
+                                opacity: [0.6, 1, 0.8, 1],
+                                color: ['#fb7185', '#ffffff'],
+                                filter: ['brightness(1.45)', 'brightness(1)']
+                              }}
+                              transition={{ duration: 0.45, ease: 'easeOut' }}
+                              className="inline-block origin-bottom"
+                            >
+                              {t1ScoreParts.wicketsPart}
+                            </motion.span>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
                   {!isTeam1YetToBat && t1ScoreParts.oversPart && (
                     <span
                       onClick={() => {
@@ -2152,11 +2203,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 />
               ) : (
                 <div className="flex items-baseline justify-end gap-1.5 mt-0.5 flex-wrap">
-                  <motion.span
-                    key={`t2-score-${t2ScoreParts.mainScore}`}
-                    initial={{ scale: 1.18, color: '#22d3ee' }}
-                    animate={{ scale: 1, color: '#ffffff' }}
-                    transition={{ type: 'spring', stiffness: 500, damping: 26 }}
+                  <div
                     onClick={() => {
                       if (isT2Batting && !isUpcomingMatch) {
                         onEditTeamScore();
@@ -2165,15 +2212,52 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                         setEditingTeamScoreSide('team2');
                       }
                     }}
-                    className={`font-mono font-black tracking-tight cursor-pointer transition-colors inline-block origin-right ${
+                    className={`font-mono font-black tracking-tight cursor-pointer transition-colors inline-flex items-baseline tabular-nums ${
                       isTeam2YetToBat
                         ? 'text-xs sm:text-sm text-slate-400 hover:text-cyan-300'
                         : 'text-base sm:text-2xl text-white hover:text-cyan-300'
                     }`}
                     title={lang === 'bn' ? `${cleanT2} এর স্কোর এডিট করতে ক্লিক করুন` : `Click to edit ${cleanT2} score`}
                   >
-                    {isTeam2YetToBat ? (lang === 'bn' ? 'Yet to bat' : 'Yet to bat') : t2ScoreParts.mainScore}
-                  </motion.span>
+                    {isTeam2YetToBat ? (
+                      <span>{lang === 'bn' ? 'Yet to bat' : 'Yet to bat'}</span>
+                    ) : (
+                      <>
+                        <motion.span
+                          key={`t2-runs-${t2ScoreParts.runsPart}`}
+                          initial={{ scale: 1.2, opacity: 0.65, filter: 'brightness(1.45)' }}
+                          animate={{
+                            scale: [1.2, 0.97, 1],
+                            opacity: [0.65, 1, 0.82, 1],
+                            filter: ['brightness(1.45)', 'brightness(1)']
+                          }}
+                          transition={{ duration: 0.42, ease: 'easeOut' }}
+                          className="inline-block origin-bottom"
+                        >
+                          {t2ScoreParts.runsPart}
+                        </motion.span>
+                        {t2ScoreParts.wicketsPart !== null && (
+                          <>
+                            <span className="text-slate-400 mx-[1px]">/</span>
+                            <motion.span
+                              key={`t2-wkts-${t2ScoreParts.wicketsPart}`}
+                              initial={{ scale: 1.28, opacity: 0.6, color: '#fb7185', filter: 'brightness(1.45)' }}
+                              animate={{
+                                scale: [1.28, 0.95, 1],
+                                opacity: [0.6, 1, 0.8, 1],
+                                color: ['#fb7185', '#ffffff'],
+                                filter: ['brightness(1.45)', 'brightness(1)']
+                              }}
+                              transition={{ duration: 0.45, ease: 'easeOut' }}
+                              className="inline-block origin-bottom"
+                            >
+                              {t2ScoreParts.wicketsPart}
+                            </motion.span>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
                   {!isTeam2YetToBat && t2ScoreParts.oversPart && (
                     <span
                       onClick={() => {
@@ -2292,8 +2376,16 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               <div className="font-bold text-xs sm:text-sm text-white break-words leading-tight">
                 {strikerBatter.name}*
               </div>
-              <div className="flex items-baseline gap-1 mt-1 font-mono">
-                <span className="text-sm sm:text-base font-black text-emerald-400">{strikerBatter.runs}</span>
+              <div className="flex items-baseline gap-1 mt-1 font-mono tabular-nums">
+                <motion.span
+                  key={`striker-runs-${strikerBatter.runs}`}
+                  initial={{ scale: 1.18, opacity: 0.65 }}
+                  animate={{ scale: [1.18, 0.98, 1], opacity: [0.65, 1] }}
+                  transition={{ duration: 0.32, ease: 'easeOut' }}
+                  className="text-sm sm:text-base font-black text-emerald-400 inline-block origin-bottom"
+                >
+                  {strikerBatter.runs}
+                </motion.span>
                 <span className="text-[11px] sm:text-xs text-slate-400">({strikerBatter.balls})</span>
               </div>
               <div className="flex items-center gap-2 mt-1 text-[10px] sm:text-xs font-mono text-slate-400">
@@ -2318,8 +2410,16 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               <div className="font-bold text-xs sm:text-sm text-white break-words leading-tight">
                 {nonStrikerBatter.name}
               </div>
-              <div className="flex items-baseline gap-1 mt-1 font-mono">
-                <span className="text-sm sm:text-base font-black text-white">{nonStrikerBatter.runs}</span>
+              <div className="flex items-baseline gap-1 mt-1 font-mono tabular-nums">
+                <motion.span
+                  key={`nonstriker-runs-${nonStrikerBatter.runs}`}
+                  initial={{ scale: 1.18, opacity: 0.65 }}
+                  animate={{ scale: [1.18, 0.98, 1], opacity: [0.65, 1] }}
+                  transition={{ duration: 0.32, ease: 'easeOut' }}
+                  className="text-sm sm:text-base font-black text-white inline-block origin-bottom"
+                >
+                  {nonStrikerBatter.runs}
+                </motion.span>
                 <span className="text-[11px] sm:text-xs text-slate-400">({nonStrikerBatter.balls})</span>
               </div>
               <div className="flex items-center gap-2 mt-1 text-[10px] sm:text-xs font-mono text-slate-400">
@@ -2340,9 +2440,27 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               <div className="font-bold text-xs sm:text-sm text-white break-words leading-tight">
                 {activeBowlerStats.name}
               </div>
-              <div className="flex items-baseline gap-1 mt-1 font-mono">
-                <span className="text-sm sm:text-base font-black text-cyan-400">
-                  {activeBowlerStats.wickets}-{activeBowlerStats.runs}
+              <div className="flex items-baseline gap-1 mt-1 font-mono tabular-nums">
+                <span className="text-sm sm:text-base font-black text-cyan-400 inline-flex items-baseline">
+                  <motion.span
+                    key={`bw-wkts-${activeBowlerStats.wickets}`}
+                    initial={{ scale: 1.25, opacity: 0.65, color: '#fb7185' }}
+                    animate={{ scale: [1.25, 0.96, 1], opacity: [0.65, 1], color: ['#fb7185', '#22d3ee'] }}
+                    transition={{ duration: 0.36, ease: 'easeOut' }}
+                    className="inline-block"
+                  >
+                    {activeBowlerStats.wickets}
+                  </motion.span>
+                  <span>-</span>
+                  <motion.span
+                    key={`bw-runs-${activeBowlerStats.runs}`}
+                    initial={{ scale: 1.15, opacity: 0.7 }}
+                    animate={{ scale: [1.15, 0.98, 1], opacity: [0.7, 1] }}
+                    transition={{ duration: 0.32, ease: 'easeOut' }}
+                    className="inline-block"
+                  >
+                    {activeBowlerStats.runs}
+                  </motion.span>
                 </span>
                 <span className="text-[11px] sm:text-xs text-slate-400">({activeBowlerStats.overs})</span>
               </div>
@@ -2483,6 +2601,19 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 <BarChart3 size={12} />
                 <span>{lang === 'bn' ? 'পারফরম্যান্স সামারি' : 'Performance Summary'}</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setShowWicketAnalysis(true)}
+                className={`px-2.5 py-1 rounded-xl text-[11px] font-black flex items-center gap-1.5 border cursor-pointer transition-all ${
+                  showWicketAnalysis
+                    ? 'bg-rose-600 text-white border-rose-400 shadow-md shadow-rose-500/25'
+                    : 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-400/40'
+                }`}
+              >
+                <ShieldAlert size={12} />
+                <span>{lang === 'bn' ? 'উইকেট বিশ্লেষণ' : 'Wicket Analysis'}</span>
+              </button>
             </div>
 
             {/* Fallback compact display if recentTwoOvers is empty but liveRecentBalls exists */}
@@ -2506,6 +2637,13 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               onClose={() => setShowPerformanceSummary(false)}
             />
           )}
+
+          <WicketAnalysisModal
+            isOpen={showWicketAnalysis}
+            onClose={() => setShowWicketAnalysis(false)}
+            match={match}
+            lang={lang}
+          />
 
           {/* Expanded Dropdown Content Area */}
           <AnimatePresence>

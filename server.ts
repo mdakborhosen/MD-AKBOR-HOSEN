@@ -2869,19 +2869,47 @@ async function parseLiveCricketUrlCore(
       "Pragma": "no-cache"
     };
 
+    const getCrexLiveAndScorecardUrls = (rawUrl: string) => {
+      const clean = String(rawUrl || "").split("?")[0].replace(/\/+$/, "");
+      const isScoreboard = /\/scoreboard\//i.test(clean);
+      if (isScoreboard) {
+        const tabMatch = clean.match(
+          /^(.*\/scoreboard\/[^/]+\/[^/]+)\/(?:live|match-scorecard|scorecard|match-info|info|commentary|squads|match-squads|stats|overs|highlights)(\/.*)?$/i
+        );
+        if (tabMatch) {
+          const prefix = tabMatch[1];
+          const suffix = tabMatch[2] || "";
+          return {
+            cacheKey: `${prefix}${suffix}`,
+            liveViewUrl: `${prefix}/live${suffix}`,
+            scUrl: `${prefix}/scorecard${suffix}`,
+            isScorecardInput: /\/(?:scorecard|match-scorecard)(?:\/|$)/i.test(clean)
+          };
+        }
+        const base = clean.replace(/\/(?:live|match-scorecard|scorecard|match-info|info|commentary|squads|match-squads)\/?$/i, "");
+        return {
+          cacheKey: base,
+          liveViewUrl: `${base}/live`,
+          scUrl: `${base}/scorecard`,
+          isScorecardInput: /\/(?:scorecard|match-scorecard)\/?$/i.test(clean)
+        };
+      }
+      const base = clean.replace(/\/(?:live|match-scorecard|scorecard|match-info|info|commentary|squads|match-squads)\/?$/i, "");
+      return {
+        cacheKey: base,
+        liveViewUrl: base,
+        scUrl: `${base}/match-scorecard`,
+        isScorecardInput: /\/(?:match-scorecard|scorecard)\/?$/i.test(clean)
+      };
+    };
+
     const isKnownCrexStructured =
       !isFootball &&
       /crex\.(?:com|live)/i.test(resolvedResponseUrl) &&
       (/\/scoreboard\//i.test(resolvedResponseUrl) || /\/cricket-live-score\//i.test(resolvedResponseUrl));
 
     if (isKnownCrexStructured) {
-      const baseCrexUrl = resolvedResponseUrl
-        .split("?")[0]
-        .replace(/\/(?:live|match-scorecard|scorecard|match-info|info|commentary|squads|match-squads)\/?$/i, "")
-        .replace(/\/+$/, "");
-      const isScoreboardPath = /\/scoreboard\//i.test(baseCrexUrl);
-      const liveViewUrl = isScoreboardPath ? `${baseCrexUrl}/live` : baseCrexUrl;
-      const scUrl = isScoreboardPath ? `${baseCrexUrl}/scorecard` : `${baseCrexUrl}/match-scorecard`;
+      const { cacheKey: baseCrexUrl, liveViewUrl, scUrl } = getCrexLiveAndScorecardUrls(resolvedResponseUrl);
       const cachedSc = crexScorecardHtmlCache.get(baseCrexUrl);
 
       if (cachedSc && cachedSc.html) {
@@ -2940,16 +2968,10 @@ async function parseLiveCricketUrlCore(
 
       // If a short CREX URL redirected to a structured CREX URL on its first request, populate crexScorecardHtmlCache
       if (!isFootball && /crex\.(?:com|live)/i.test(resolvedResponseUrl)) {
-        const baseCrexUrl = resolvedResponseUrl
-          .split("?")[0]
-          .replace(/\/(?:live|match-scorecard|scorecard|match-info|info|commentary|squads|match-squads)\/?$/i, "")
-          .replace(/\/+$/, "");
-        if (/\/(?:match-scorecard|scorecard)\/?$/i.test(resolvedResponseUrl)) {
+        const { cacheKey: baseCrexUrl, liveViewUrl, scUrl, isScorecardInput } = getCrexLiveAndScorecardUrls(resolvedResponseUrl);
+        if (isScorecardInput) {
           crexScorecardHtml = html;
           crexScorecardHtmlCache.set(baseCrexUrl, { time: Date.now(), html: crexScorecardHtml, refreshing: false });
-          const liveViewUrl = /\/scoreboard\//i.test(resolvedResponseUrl)
-            ? `${baseCrexUrl}/live`
-            : baseCrexUrl;
           try {
             const lvRes = await axios.get(liveViewUrl, {
               headers: reqHeaders,
@@ -2961,9 +2983,6 @@ async function parseLiveCricketUrlCore(
             }
           } catch {}
         } else if (/\/cricket-live-score\//i.test(resolvedResponseUrl) || /\/scoreboard\//i.test(resolvedResponseUrl)) {
-          const scUrl = /\/scoreboard\//i.test(resolvedResponseUrl)
-            ? `${baseCrexUrl}/scorecard`
-            : `${baseCrexUrl}/match-scorecard`;
           try {
             const scRes = await axios.get(scUrl, {
               headers: reqHeaders,
@@ -3910,6 +3929,8 @@ async function parseLiveCricketUrlCore(
   let onStrikeIdx: number | undefined = undefined;
   let liveBowlerStats: any = undefined;
   let liveBallEvent: string | undefined = undefined;
+  let lastWicketBatter: string | undefined = undefined;
+  let lastWicketMethod: string | undefined = undefined;
   let hasCrexSc4Started = false;
 
   const parseCrexAppRootState = (rawHtml: string): Record<string, any> | null => {
@@ -3976,17 +3997,29 @@ async function parseLiveCricketUrlCore(
           }
         }
       }
-      if (k.includes("getHomeMapData")) {
-        const md = mergedCrexState[k];
-        if (md && Array.isArray(md.p)) {
-          for (const p of md.p) {
-            if (p && p.f_key && p.n) {
-              playerMap[String(p.f_key).replace(/^p_/, "")] = String(p.n).trim();
-            }
+      const ingestPlayerEntry = (p: any) => {
+        if (!p || typeof p !== "object") return;
+        const rawKey = p.f_key ?? p.fkey ?? p.playerId ?? p.id;
+        const rawName = p.n ?? p.name ?? p.fullName ?? p.fn ?? p.playerName;
+        if (rawKey && rawName && typeof rawName === "string") {
+          const kNorm = String(rawKey).replace(/^p_/, "").trim();
+          const nNorm = rawName.trim();
+          if (kNorm && nNorm && (!playerMap[kNorm] || nNorm.length > playerMap[kNorm].length)) {
+            playerMap[kNorm] = nNorm;
           }
         }
-        if (md && Array.isArray(md.t)) {
-          for (const t of md.t) {
+      };
+
+      const stateVal = mergedCrexState[k];
+      if (stateVal && typeof stateVal === "object") {
+        if (Array.isArray(stateVal.p)) stateVal.p.forEach(ingestPlayerEntry);
+        if (Array.isArray(stateVal.players)) stateVal.players.forEach(ingestPlayerEntry);
+        if (Array.isArray(stateVal.squad1)) stateVal.squad1.forEach(ingestPlayerEntry);
+        if (Array.isArray(stateVal.squad2)) stateVal.squad2.forEach(ingestPlayerEntry);
+        if (Array.isArray(stateVal.team1Players)) stateVal.team1Players.forEach(ingestPlayerEntry);
+        if (Array.isArray(stateVal.team2Players)) stateVal.team2Players.forEach(ingestPlayerEntry);
+        if (Array.isArray(stateVal.t)) {
+          for (const t of stateVal.t) {
             if (t && t.f_key) {
               const tKey = String(t.f_key).replace(/^t_/, "");
               teamMap[tKey] = {
@@ -4217,6 +4250,12 @@ async function parseLiveCricketUrlCore(
         const klw = sv3.lwfkey.replace(/^p_/, "").trim();
         const fullLw = String(sv3.lwname1).trim();
         if (!playerMap[klw] || fullLw.length > playerMap[klw].length) playerMap[klw] = fullLw;
+        lastWicketBatter = fullLw;
+      } else if (typeof sv3.lwname1 === "string" && sv3.lwname1.trim()) {
+        lastWicketBatter = String(sv3.lwname1).trim();
+      } else if (typeof sv3.lwfkey === "string" && sv3.lwfkey.trim()) {
+        const resolvedLw = lookupPlayerName(sv3.lwfkey);
+        if (resolvedLw) lastWicketBatter = resolvedLw;
       }
 
       // Extract last wicket dismissal method from sv3.x (e.g. "QDJ.1.6.5.12.0.2")
@@ -4229,6 +4268,9 @@ async function parseLiveCricketUrlCore(
         else if (outCode === "4") sv3LastWicketMethod = "Run Out";
         else if (outCode === "5") sv3LastWicketMethod = "Stumped";
         else if (outCode === "6") sv3LastWicketMethod = "Hit Wicket";
+      }
+      if (sv3LastWicketMethod) {
+        lastWicketMethod = sv3LastWicketMethod;
       }
 
       // Extract recent balls from sv3.lastovers (extract last 2 full overs chronologically; only apply sv3LastWicketMethod to the final ball!)
@@ -4750,17 +4792,16 @@ async function parseLiveCricketUrlCore(
           const bName = lookupPlayerName(pId) || String(nameFallback || pId).trim();
           const hasExplicitRaw = (rRaw !== undefined && rRaw !== null && String(rRaw).trim() !== "") || (bRaw !== undefined && bRaw !== null && String(bRaw).trim() !== "");
           const hasCompact = typeof compactFallback?.runs === "number" && typeof compactFallback?.balls === "number";
-          if (!hasExplicitRaw && !hasCompact) return;
 
           const rawRVal = parseInt(String(rRaw ?? "").replace(/\D/g, ""), 10);
           const rawBVal = parseInt(String(bRaw ?? "").replace(/\D/g, ""), 10);
           const rawF4Val = parseInt(String(f4Raw ?? "").replace(/\D/g, ""), 10);
           const rawS6Val = parseInt(String(s6Raw ?? "").replace(/\D/g, ""), 10);
 
-          const rVal = !isNaN(rawRVal) ? rawRVal : (compactFallback?.runs ?? 0);
-          const bVal = !isNaN(rawBVal) ? rawBVal : (compactFallback?.balls ?? 0);
-          const f4Val = !isNaN(rawF4Val) ? rawF4Val : (compactFallback?.fours ?? 0);
-          const s6Val = !isNaN(rawS6Val) ? rawS6Val : (compactFallback?.sixes ?? 0);
+          const rVal = hasExplicitRaw || hasCompact ? (!isNaN(rawRVal) ? rawRVal : (compactFallback?.runs ?? 0)) : 0;
+          const bVal = hasExplicitRaw || hasCompact ? (!isNaN(rawBVal) ? rawBVal : (compactFallback?.balls ?? 0)) : 0;
+          const f4Val = hasExplicitRaw || hasCompact ? (!isNaN(rawF4Val) ? rawF4Val : (compactFallback?.fours ?? 0)) : 0;
+          const s6Val = hasExplicitRaw || hasCompact ? (!isNaN(rawS6Val) ? rawS6Val : (compactFallback?.sixes ?? 0)) : 0;
 
           const existingIdx = activeInn.decodedBatters.findIndex((x: any) => (pId && x.pId === pId) || x.name.toLowerCase() === bName.toLowerCase());
           if (existingIdx !== -1) {
@@ -4769,7 +4810,7 @@ async function parseLiveCricketUrlCore(
             const bestBalls = Math.max(cur.balls || 0, bVal);
             const bestFours = Math.max(cur.fours || 0, f4Val);
             const bestSixes = Math.max(cur.sixes || 0, s6Val);
-            if (!cur.isOut && (bestBalls > (cur.balls || 0) || bestRuns > (cur.runs || 0) || cur.yetToBat)) {
+            if (!cur.isOut && (bestBalls > (cur.balls || 0) || bestRuns > (cur.runs || 0) || cur.yetToBat || cur.wicketType !== "not out")) {
               activeInn.decodedBatters[existingIdx] = {
                 ...cur,
                 name: bName,
@@ -4819,6 +4860,59 @@ async function parseLiveCricketUrlCore(
             compactHalves[1]
           );
         }
+
+        // Reconcile wickets: if sv3 updated after a wicket before sc4 refreshed, mark the dismissed batter out immediately
+        const sv3OnCreaseNameSet = new Set(
+          [
+            lookupPlayerName(sv3.p1f || "") || String(sv3.player_full_name1 || sv3.pname1 || ""),
+            lookupPlayerName(sv3.p2f || "") || String(sv3.player_full_name2 || sv3.pname2 || "")
+          ]
+            .map((n) => n.trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const isBatterCurrentlyOnCrease = (bObj: any) => {
+          const idMatch = bObj.pId && onCreaseIds.includes(bObj.pId);
+          const nameMatch = bObj.name && sv3OnCreaseNameSet.has(String(bObj.name).trim().toLowerCase());
+          return Boolean(idMatch || nameMatch);
+        };
+
+        const lwId = typeof sv3.lwfkey === "string" ? sv3.lwfkey.replace(/^p_/, "").trim() : "";
+        const lwNameNorm = String(lastWicketBatter || "").trim().toLowerCase();
+        if (lwId || lwNameNorm) {
+          for (let bi = 0; bi < activeInn.decodedBatters.length; bi++) {
+            const bObj = activeInn.decodedBatters[bi];
+            const matchesLw = (lwId && bObj.pId === lwId) || (lwNameNorm && String(bObj.name || "").trim().toLowerCase() === lwNameNorm);
+            if (matchesLw && !bObj.isOut && !isBatterCurrentlyOnCrease(bObj)) {
+              activeInn.decodedBatters[bi] = {
+                ...bObj,
+                isOut: true,
+                yetToBat: false,
+                wicketType: (bObj.wicketType && bObj.wicketType !== "not out")
+                  ? bObj.wicketType
+                  : (sv3LastWicketMethod ? sv3LastWicketMethod.toLowerCase() : "out")
+              };
+            }
+          }
+        }
+
+        let currentOutCount = activeInn.decodedBatters.filter((bObj: any) => bObj.isOut).length;
+        if (activeInn.innWkts > currentOutCount && (onCreaseIds.length > 0 || sv3OnCreaseNameSet.size > 0)) {
+          for (let bi = 0; bi < activeInn.decodedBatters.length && currentOutCount < activeInn.innWkts; bi++) {
+            const bObj = activeInn.decodedBatters[bi];
+            if (!bObj.yetToBat && !bObj.isOut && !isBatterCurrentlyOnCrease(bObj)) {
+              activeInn.decodedBatters[bi] = {
+                ...bObj,
+                isOut: true,
+                yetToBat: false,
+                wicketType: (bObj.wicketType && bObj.wicketType !== "not out")
+                  ? bObj.wicketType
+                  : (sv3LastWicketMethod ? sv3LastWicketMethod.toLowerCase() : "out")
+              };
+              currentOutCount++;
+            }
+          }
+        }
+
         activeInn.cleanStats = activeInn.decodedBatters.map(({ pId: _pId, isRawUnmappedCode: _raw, ...rest }: any) => rest);
 
         // Sync live bowler from sv3 (bwr: "1-11", bover: "1.4") — compute exact match economy from runs & overs
@@ -5004,7 +5098,11 @@ async function parseLiveCricketUrlCore(
         }
 
         batsmen.length = 0;
-        for (const nob of notOutBatters.slice(0, 2)) {
+        const activeCreasePair = [activeBatsman1Idx, activeBatsman2Idx]
+          .filter((idx): idx is number => typeof idx === "number" && idx >= 0 && Boolean(activeInn.decodedBatters[idx]) && !activeInn.decodedBatters[idx].isOut)
+          .map((idx) => activeInn.decodedBatters[idx]);
+        const batsmenToPublish = activeCreasePair.length > 0 ? activeCreasePair : notOutBatters.slice(0, 2);
+        for (const nob of batsmenToPublish) {
           batsmen.push({
             name: nob.name,
             runs: nob.runs,
@@ -5102,6 +5200,93 @@ async function parseLiveCricketUrlCore(
         bowler = bwName;
         liveBowlerStats = { name: bwName, wickets: wVal, runs: rVal, overs: ovStr, maidens: 0, economy: econStr };
       }
+    }
+  }
+
+  // Fallback: Parse DOM bowling tables from scorecard/live HTML if any innings has missing or single-bowler data
+  if (!isUpcoming) {
+    const htmlForTables = crexScorecardHtml || html;
+    if (htmlForTables) {
+      try {
+        const $tbl = htmlForTables === html ? $ : cheerio.load(htmlForTables);
+        const domBowlingTables: any[][] = [];
+        $tbl("table").each((_ti, tableEl) => {
+          const headerCells = $tbl(tableEl)
+            .find("thead tr th, tr:first-child th, tr:first-child td")
+            .map((_hi, th) => $tbl(th).text().trim().toLowerCase())
+            .get();
+          const hasBowlerCol = headerCells.some((h) => /bowler|bowling/.test(h));
+          const hasOvCol = headerCells.some((h) => /^(?:o|ov|overs?)$/.test(h));
+          const hasWktCol = headerCells.some((h) => /^(?:w|wkts?|wickets?)$/.test(h));
+          if (!hasBowlerCol || (!hasOvCol && !hasWktCol)) return;
+
+          const oIdx = headerCells.findIndex((h) => /^(?:o|ov|overs?)$/.test(h));
+          const mIdx = headerCells.findIndex((h) => /^(?:m|maidens?)$/.test(h));
+          const rIdx = headerCells.findIndex((h) => /^(?:r|runs?)$/.test(h));
+          const wIdx = headerCells.findIndex((h) => /^(?:w|wkts?|wickets?)$/.test(h));
+          const eIdx = headerCells.findIndex((h) => /^(?:econ|er|eco)$/.test(h));
+
+          const rowsOut: any[] = [];
+          $tbl(tableEl)
+            .find("tbody tr, tr")
+            .each((_ri, trEl) => {
+              const cells = $tbl(trEl)
+                .find("td")
+                .map((_ci, td) => $tbl(td).text().replace(/\s+/g, " ").trim())
+                .get();
+              if (cells.length < 4) return;
+              const rawName = (cells[0] || "").replace(/\*+$/, "").trim();
+              if (!rawName || /^(?:bowler|bowling|total|extras)$/i.test(rawName) || /^[A-Z0-9]{1,4}$/i.test(rawName)) return;
+              const ovCell = (oIdx !== -1 ? cells[oIdx] : cells[1]) || "0";
+              if (!/^\d+(?:\.\d+)?$/.test(ovCell)) return;
+              const mVal = parseInt((mIdx !== -1 ? cells[mIdx] : (cells.length >= 6 ? cells[2] : "0")) || "0", 10) || 0;
+              const rVal = parseInt((rIdx !== -1 ? cells[rIdx] : (cells.length >= 6 ? cells[3] : cells[2])) || "0", 10) || 0;
+              const wVal = parseInt((wIdx !== -1 ? cells[wIdx] : (cells.length >= 6 ? cells[4] : cells[3])) || "0", 10) || 0;
+              const eCell = eIdx !== -1 ? cells[eIdx] : (cells.length >= 6 ? cells[5] : cells[4]);
+              const eNum = parseFloat(String(eCell || "0"));
+              rowsOut.push({
+                name: rawName,
+                overs: ovCell.includes(".") ? ovCell : `${ovCell}.0`,
+                maidens: mVal,
+                runs: rVal,
+                wickets: wVal,
+                economy: !isNaN(eNum) ? eNum.toFixed(2) : "0.00"
+              });
+            });
+          if (rowsOut.length > 0) {
+            domBowlingTables.push(rowsOut);
+          }
+        });
+
+        if (domBowlingTables.length > 0) {
+          const isT2BatNow = Boolean(battingTeam && team2 && battingTeam.toLowerCase() === team2.toLowerCase());
+          const mergeDomInto = (target: any[], domRows: any[]) => {
+            const merged = [...target];
+            for (const row of domRows) {
+              const idx = merged.findIndex((x) => String(x?.name || "").trim().toLowerCase() === row.name.toLowerCase());
+              if (idx === -1) merged.push(row);
+              else merged[idx] = { ...merged[idx], ...row };
+            }
+            return merged;
+          };
+
+          if (domBowlingTables.length >= 2) {
+            if (isT2BatNow) {
+              team1BowlingStats = mergeDomInto(team1BowlingStats, domBowlingTables[0]);
+              team2BowlingStats = mergeDomInto(team2BowlingStats, domBowlingTables[1]);
+            } else {
+              team1BowlingStats = mergeDomInto(team1BowlingStats, domBowlingTables[0]);
+              team2BowlingStats = mergeDomInto(team2BowlingStats, domBowlingTables[1]);
+            }
+          } else {
+            if (isT2BatNow) {
+              team2BowlingStats = mergeDomInto(team2BowlingStats, domBowlingTables[0]);
+            } else {
+              team1BowlingStats = mergeDomInto(team1BowlingStats, domBowlingTables[0]);
+            }
+          }
+        }
+      } catch {}
     }
   }
 
@@ -5216,6 +5401,8 @@ async function parseLiveCricketUrlCore(
     onStrikeIdx,
     bowler,
     liveBowlerStats,
+    lastWicketBatter,
+    lastWicketMethod,
     liveBallEvent: upcomingDetected ? undefined : liveBallEvent,
     lastUpdated: new Date().toLocaleTimeString()
   };

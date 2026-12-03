@@ -162,6 +162,8 @@ import {
   selectFresherBattingStats,
   resolveActiveBatterIndices,
   mergeLiveBatsmenIntoStats,
+  mergeBowlingStatsLists,
+  normalizePlayerNameKey,
   applyBallToBattingStats,
   applyBallToBowlingStats,
   reconcileRecentOversWithBallCount
@@ -665,27 +667,11 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
   const displayedBattingStats = getTeamScorecardRows(selectedTeamTab);
   const isViewingActiveBattingTeam = (selectedTeamTab === 'team1' && !isT2BattingNow) || (selectedTeamTab === 'team2' && isT2BattingNow);
 
-  const notOutIndices = activeBattingStats
-    .map((p, idx) => (!p.isOut && !p.yetToBat && (p.balls > 0 || p.runs > 0 || p.wicketType === 'not out') ? idx : -1))
-    .filter(idx => idx !== -1);
-
-  const active1Idx =
-    !match.isFinished &&
-    typeof match.activeBatsman1Idx === 'number' &&
-    activeBattingStats[match.activeBatsman1Idx] &&
-    !activeBattingStats[match.activeBatsman1Idx].isOut &&
-    !activeBattingStats[match.activeBatsman1Idx].yetToBat
-      ? match.activeBatsman1Idx
-      : (!match.isFinished ? notOutIndices[0] : undefined);
-  const active2Idx =
-    !match.isFinished &&
-    typeof match.activeBatsman2Idx === 'number' &&
-    match.activeBatsman2Idx !== active1Idx &&
-    activeBattingStats[match.activeBatsman2Idx] &&
-    !activeBattingStats[match.activeBatsman2Idx].isOut &&
-    !activeBattingStats[match.activeBatsman2Idx].yetToBat
-      ? match.activeBatsman2Idx
-      : (!match.isFinished ? notOutIndices.find(i => i !== active1Idx) : undefined);
+  const resolvedScorecardPair = !match.isFinished
+    ? resolveActiveBatterIndices(activeBattingStats, match.activeBatsman1Idx, match.activeBatsman2Idx)
+    : { active1Idx: null, active2Idx: null };
+  const active1Idx = resolvedScorecardPair.active1Idx ?? undefined;
+  const active2Idx = resolvedScorecardPair.active2Idx ?? undefined;
   
   const b1 = typeof active1Idx === 'number' ? activeBattingStats[active1Idx] : null;
   const b2 = typeof active2Idx === 'number' ? activeBattingStats[active2Idx] : null;
@@ -705,16 +691,14 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
     const rawList = ((selectedTeamTab === 'team1' ? match.team1BowlingStats : match.team2BowlingStats) || [])
       .filter(b => b && b.name && !/^[A-Z0-9]{1,4}$/i.test(b.name.trim()))
       .map(bw => normalizeBowlerRecord(bw, bpo));
-    if (isViewingActiveBattingTeam && match.liveBowlerStats && match.liveBowlerStats.name && !/^[A-Z0-9]{1,4}$/i.test(match.liveBowlerStats.name.trim())) {
-      const liveBw = normalizeBowlerRecord(match.liveBowlerStats, bpo);
-      const existingIdx = rawList.findIndex(b => b.name.toLowerCase() === liveBw.name.toLowerCase());
-      if (existingIdx !== -1) {
-        rawList[existingIdx] = { ...rawList[existingIdx], ...liveBw };
-      } else {
-        rawList.push(liveBw);
-      }
-    }
-    return rawList;
+    return (
+      mergeBowlingStatsLists(
+        rawList,
+        undefined,
+        isViewingActiveBattingTeam ? match.liveBowlerStats : undefined,
+        bpo
+      ) || rawList
+    ).map(bw => normalizeBowlerRecord(bw, bpo));
   })();
   const bowlingTeamLabelForTab = selectedTeamTab === 'team1' ? cleanT2 : cleanT1;
 
@@ -3410,15 +3394,54 @@ export default function App() {
             const startupPList1 = liveSwappedStartup ? live.playerList2 : live.playerList1;
             const startupPList2 = liveSwappedStartup ? live.playerList1 : live.playerList2;
             const startupActiveStats = isT2Bat ? startupT2Stats : startupT1Stats;
-            const resolvedStartupBatting = (Array.isArray(startupActiveStats) && startupActiveStats.length > 0)
+            const rawStartupBatting = (Array.isArray(startupActiveStats) && startupActiveStats.length > 0)
               ? startupActiveStats
               : ((Array.isArray(live.battingStats) && live.battingStats.length > 0) ? live.battingStats : m.battingStats);
+            const resolvedStartupBatting = (Array.isArray(live.batsmen) && live.batsmen.length > 0)
+              ? mergeLiveBatsmenIntoStats(rawStartupBatting, live.batsmen, {
+                  liveWickets: nextWkts,
+                  lastWicketBatter: live.lastWicketBatter,
+                  lastWicketMethod: live.lastWicketMethod,
+                })
+              : rawStartupBatting;
+            const resolvedStartupT1Stats = !isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
+              ? mergeLiveBatsmenIntoStats(startupT1Stats || m.team1BattingStats, live.batsmen, {
+                  liveWickets: nextWkts,
+                  lastWicketBatter: live.lastWicketBatter,
+                  lastWicketMethod: live.lastWicketMethod,
+                })
+              : ((Array.isArray(startupT1Stats) && startupT1Stats.length > 0) ? startupT1Stats : m.team1BattingStats);
+            const resolvedStartupT2Stats = isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
+              ? mergeLiveBatsmenIntoStats(startupT2Stats || m.team2BattingStats, live.batsmen, {
+                  liveWickets: nextWkts,
+                  lastWicketBatter: live.lastWicketBatter,
+                  lastWicketMethod: live.lastWicketMethod,
+                })
+              : ((Array.isArray(startupT2Stats) && startupT2Stats.length > 0) ? startupT2Stats : m.team2BattingStats);
+
             const startupLiveBowlerStats = live.liveBowlerStats && typeof live.liveBowlerStats === 'object'
               ? normalizeBowlerRecord(live.liveBowlerStats, startupBpo)
               : m.liveBowlerStats;
             const startupLiveBowler = (typeof live.bowler === 'string' && live.bowler.trim() && live.bowler.trim() !== '[object Object]')
               ? live.bowler.trim()
               : (startupLiveBowlerStats?.name || m.liveBowler);
+            const mergedStartupT1Bowlers = mergeBowlingStatsLists(
+              m.team1BowlingStats,
+              startupT1Bowlers,
+              !isT2Bat ? startupLiveBowlerStats : undefined,
+              startupBpo
+            );
+            const mergedStartupT2Bowlers = mergeBowlingStatsLists(
+              m.team2BowlingStats,
+              startupT2Bowlers,
+              isT2Bat ? startupLiveBowlerStats : undefined,
+              startupBpo
+            );
+            const startupActivePair = resolveActiveBatterIndices(
+              resolvedStartupBatting || [],
+              typeof live.activeBatsman1Idx === 'number' ? live.activeBatsman1Idx : m.activeBatsman1Idx,
+              typeof live.activeBatsman2Idx === 'number' ? live.activeBatsman2Idx : m.activeBatsman2Idx
+            );
 
             const isFinStartup = !onStartupBreak && !isUpc && Boolean(
               live.isFinished ||
@@ -3454,15 +3477,15 @@ export default function App() {
               targetMilestones: m.targetMilestones || [],
               team1Score: isUpc ? undefined : (mappedStartupT1Score ? String(mappedStartupT1Score) : (isT2Bat ? (nextFirstInn ? String(nextFirstInn) : (isStartupFirstInnings ? undefined : m.team1Score)) : curFmt)),
               team2Score: isUpc ? undefined : (mappedStartupT2Score ? String(mappedStartupT2Score) : (!isT2Bat ? (nextFirstInn ? String(nextFirstInn) : (isStartupFirstInnings ? undefined : m.team2Score)) : curFmt)),
-              team1BattingStats: isUpc ? undefined : ((Array.isArray(startupT1Stats) && startupT1Stats.length > 0) ? startupT1Stats : m.team1BattingStats),
-              team2BattingStats: isUpc ? undefined : ((Array.isArray(startupT2Stats) && startupT2Stats.length > 0) ? startupT2Stats : m.team2BattingStats),
-              team1BowlingStats: isUpc ? undefined : ((Array.isArray(startupT1Bowlers) && startupT1Bowlers.length > 0) ? startupT1Bowlers : m.team1BowlingStats),
-              team2BowlingStats: isUpc ? undefined : ((Array.isArray(startupT2Bowlers) && startupT2Bowlers.length > 0) ? startupT2Bowlers : m.team2BowlingStats),
+              team1BattingStats: isUpc ? undefined : resolvedStartupT1Stats,
+              team2BattingStats: isUpc ? undefined : resolvedStartupT2Stats,
+              team1BowlingStats: isUpc ? undefined : mergedStartupT1Bowlers,
+              team2BowlingStats: isUpc ? undefined : mergedStartupT2Bowlers,
               playerList1: (Array.isArray(startupPList1) && startupPList1.length > 0) ? startupPList1 : m.playerList1,
               playerList2: (Array.isArray(startupPList2) && startupPList2.length > 0) ? startupPList2 : m.playerList2,
               battingStats: isUpc ? undefined : resolvedStartupBatting,
-              activeBatsman1Idx: typeof live.activeBatsman1Idx === 'number' ? live.activeBatsman1Idx : m.activeBatsman1Idx,
-              activeBatsman2Idx: typeof live.activeBatsman2Idx === 'number' ? live.activeBatsman2Idx : m.activeBatsman2Idx,
+              activeBatsman1Idx: startupActivePair.active1Idx ?? (typeof live.activeBatsman1Idx === 'number' ? live.activeBatsman1Idx : m.activeBatsman1Idx),
+              activeBatsman2Idx: startupActivePair.active2Idx ?? (typeof live.activeBatsman2Idx === 'number' ? live.activeBatsman2Idx : m.activeBatsman2Idx),
               onStrikeIdx: typeof live.onStrikeIdx === 'number' ? live.onStrikeIdx : m.onStrikeIdx,
               liveBowler: isUpc ? undefined : startupLiveBowler,
               liveBowlerStats: isUpc ? undefined : startupLiveBowlerStats,
@@ -6566,6 +6589,28 @@ export default function App() {
         const mappedLivePList1 = liveSwappedVsLocal ? live.playerList2 : live.playerList1;
         const mappedLivePList2 = liveSwappedVsLocal ? live.playerList1 : live.playerList2;
 
+        // Safely extract liveBowler & liveBowlerStats before merging into team bowling lists
+        if (live.bowler) {
+          const rawB = live.bowler;
+          const cleanBName = typeof rawB === 'string'
+            ? (rawB.trim() === '[object Object]' ? '' : rawB.replace(/\*+$/, '').trim())
+            : (typeof rawB === 'object' && rawB ? String(rawB.name || rawB.title || '').replace(/\*+$/, '').trim() : '');
+          if (cleanBName && cleanBName !== '[object Object]') {
+            next.liveBowler = cleanBName;
+          }
+        }
+        if (live.liveBowlerStats && typeof live.liveBowlerStats === 'object') {
+          const statsObj = live.liveBowlerStats;
+          const bwName = (typeof statsObj.name === 'string' && statsObj.name.trim() !== '[object Object]')
+            ? statsObj.name.replace(/\*+$/, '').trim()
+            : (next.liveBowler || '');
+          next.liveBowlerStats = normalizeBowlerRecord({
+            ...statsObj,
+            name: bwName
+          }, liveBpo);
+          if (bwName && bwName !== '[object Object]') next.liveBowler = bwName;
+        }
+
         if (!isUpcNow || matchHasLocalCrkProgress) {
           if (Array.isArray(mappedLiveT1Stats) && mappedLiveT1Stats.length > 0) {
             next.team1BattingStats = mappedLiveT1Stats;
@@ -6573,12 +6618,18 @@ export default function App() {
           if (Array.isArray(mappedLiveT2Stats) && mappedLiveT2Stats.length > 0) {
             next.team2BattingStats = mappedLiveT2Stats;
           }
-          if (Array.isArray(mappedLiveT1Bowlers) && mappedLiveT1Bowlers.length > 0) {
-            next.team1BowlingStats = mappedLiveT1Bowlers;
-          }
-          if (Array.isArray(mappedLiveT2Bowlers) && mappedLiveT2Bowlers.length > 0) {
-            next.team2BowlingStats = mappedLiveT2Bowlers;
-          }
+          next.team1BowlingStats = mergeBowlingStatsLists(
+            urlChanged ? undefined : prev.team1BowlingStats,
+            mappedLiveT1Bowlers,
+            !isLiveBatT2 ? next.liveBowlerStats : undefined,
+            liveBpo
+          );
+          next.team2BowlingStats = mergeBowlingStatsLists(
+            urlChanged ? undefined : prev.team2BowlingStats,
+            mappedLiveT2Bowlers,
+            isLiveBatT2 ? next.liveBowlerStats : undefined,
+            liveBpo
+          );
           if (Array.isArray(mappedLivePList1) && mappedLivePList1.length > 0) {
             next.playerList1 = mappedLivePList1;
           }
@@ -6595,13 +6646,18 @@ export default function App() {
 
           // Merge real-time sv3 / live batsmen by name into active battingStats & active team stats
           if (Array.isArray(live.batsmen) && live.batsmen.length > 0) {
-            const mergedActive = mergeLiveBatsmenIntoStats(next.battingStats, live.batsmen);
+            const mergeOpts = {
+              liveWickets: next.wickets,
+              lastWicketBatter: live.lastWicketBatter,
+              lastWicketMethod: live.lastWicketMethod,
+            };
+            const mergedActive = mergeLiveBatsmenIntoStats(next.battingStats, live.batsmen, mergeOpts);
             if (mergedActive && mergedActive.length > 0) {
               next.battingStats = mergedActive;
               if (isLiveBatT2) {
-                next.team2BattingStats = mergeLiveBatsmenIntoStats(next.team2BattingStats || mergedActive, live.batsmen);
+                next.team2BattingStats = mergeLiveBatsmenIntoStats(next.team2BattingStats || mergedActive, live.batsmen, mergeOpts);
               } else {
-                next.team1BattingStats = mergeLiveBatsmenIntoStats(next.team1BattingStats || mergedActive, live.batsmen);
+                next.team1BattingStats = mergeLiveBatsmenIntoStats(next.team1BattingStats || mergedActive, live.batsmen, mergeOpts);
               }
             }
           }
@@ -6609,8 +6665,22 @@ export default function App() {
 
         // Validate / resolve active not-out batter indices against current battingStats
         const curBatArr = next.battingStats || [];
-        const candB1 = typeof live.activeBatsman1Idx === 'number' ? live.activeBatsman1Idx : next.activeBatsman1Idx;
-        const candB2 = typeof live.activeBatsman2Idx === 'number' ? live.activeBatsman2Idx : next.activeBatsman2Idx;
+        const liveNotOutBatsmen = Array.isArray(live.batsmen)
+          ? live.batsmen.filter((lb: any) => lb && !lb.isOut && lb.name)
+          : [];
+        const liveIdx0 = liveNotOutBatsmen[0]
+          ? curBatArr.findIndex((p) => !p.isOut && normalizePlayerNameKey(p.name) === normalizePlayerNameKey(liveNotOutBatsmen[0].name))
+          : -1;
+        const liveIdx1 = liveNotOutBatsmen[1]
+          ? curBatArr.findIndex((p, i) => i !== liveIdx0 && !p.isOut && normalizePlayerNameKey(p.name) === normalizePlayerNameKey(liveNotOutBatsmen[1].name))
+          : -1;
+
+        const candB1 = typeof live.activeBatsman1Idx === 'number'
+          ? live.activeBatsman1Idx
+          : (liveIdx0 !== -1 ? liveIdx0 : next.activeBatsman1Idx);
+        const candB2 = typeof live.activeBatsman2Idx === 'number'
+          ? live.activeBatsman2Idx
+          : (liveIdx1 !== -1 ? liveIdx1 : next.activeBatsman2Idx);
         const resolvedIdxPair = resolveActiveBatterIndices(curBatArr, candB1, candB2);
         if (resolvedIdxPair.active1Idx !== null) {
           next.activeBatsman1Idx = resolvedIdxPair.active1Idx;
@@ -6636,27 +6706,6 @@ export default function App() {
             fallbackStrike = fallbackStrike === 0 ? 1 : 0;
           }
           next.onStrikeIdx = fallbackStrike;
-        }
-        // Safely extract liveBowler & liveBowlerStats without [object Object] and enforce exact match economy
-        if (live.bowler) {
-          const rawB = live.bowler;
-          const cleanBName = typeof rawB === 'string'
-            ? (rawB.trim() === '[object Object]' ? '' : rawB.replace(/\*+$/, '').trim())
-            : (typeof rawB === 'object' && rawB ? String(rawB.name || rawB.title || '').replace(/\*+$/, '').trim() : '');
-          if (cleanBName && cleanBName !== '[object Object]') {
-            next.liveBowler = cleanBName;
-          }
-        }
-        if (live.liveBowlerStats && typeof live.liveBowlerStats === 'object') {
-          const statsObj = live.liveBowlerStats;
-          const bwName = (typeof statsObj.name === 'string' && statsObj.name.trim() !== '[object Object]')
-            ? statsObj.name.replace(/\*+$/, '').trim()
-            : (next.liveBowler || '');
-          next.liveBowlerStats = normalizeBowlerRecord({
-            ...statsObj,
-            name: bwName
-          }, liveBpo);
-          if (bwName && bwName !== '[object Object]') next.liveBowler = bwName;
         }
         if (live.liveBallEvent) {
           const evRaw = live.liveBallEvent;
@@ -6798,19 +6847,6 @@ export default function App() {
           }
           setShowLastBallRun(true);
           setLastBallPhase('digit_or_wicket');
-        }
-
-        // Ensure active team stats retain merged live.batsmen even if primary battingStats was already present
-        if (Array.isArray(live.batsmen) && live.batsmen.length > 0 && (!isUpcNow || matchHasLocalCrkProgress)) {
-          const mergedBatters = mergeLiveBatsmenIntoStats(next.battingStats, live.batsmen);
-          if (mergedBatters && mergedBatters.length > 0) {
-            next.battingStats = mergedBatters;
-            if (isLiveBatT2) {
-              next.team2BattingStats = mergeLiveBatsmenIntoStats(next.team2BattingStats || mergedBatters, live.batsmen);
-            } else {
-              next.team1BattingStats = mergeLiveBatsmenIntoStats(next.team1BattingStats || mergedBatters, live.batsmen);
-            }
-          }
         }
 
         return next;
@@ -8287,6 +8323,72 @@ export default function App() {
     setMatch(prev => {
       const hasSecondInn = Boolean((prev.target && prev.target > 0) || prev.firstInningsScore || prev.firstInningsTotalScore);
       const isMatchDoneNow = hasSecondInn && ((prev.target && prev.target > 0 && nextScore >= prev.target) || nextWickets >= maxWkts || nextBalls >= maxBallsVal);
+      const isT1Bulk = !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) || areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const currentBulkList = isT1Bulk ? (prev.playerList1 || []) : (prev.playerList2 || []);
+      const baseBulkStats = selectFresherBattingStats(prev.battingStats, isT1Bulk ? prev.team1BattingStats : prev.team2BattingStats);
+      let nextBulkStats = baseBulkStats.map(p => ({ ...p }));
+      let nextBulkA1 = prev.activeBatsman1Idx;
+      let nextBulkA2 = prev.activeBatsman2Idx;
+      let nextBulkStrike = prev.onStrikeIdx ?? 0;
+
+      if (wickets > 0) {
+        if (nextBulkStats.length === 0) {
+          const namesToUse = currentBulkList.length >= 2
+            ? currentBulkList
+            : Array.from({ length: 11 }, (_, i) => currentBulkList[i] || `Batter ${i + 1}`);
+          nextBulkStats = namesToUse.map((nm, idx) => ({
+            name: nm || `Batter ${idx + 1}`,
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            isOut: false,
+            yetToBat: idx > 1,
+            wicketType: idx <= 1 ? 'not out' : undefined,
+          }));
+        }
+        let bulkPair = resolveActiveBatterIndices(nextBulkStats, nextBulkA1, nextBulkA2);
+        nextBulkA1 = bulkPair.active1Idx;
+        nextBulkA2 = bulkPair.active2Idx;
+        for (let w = 0; w < wickets; w++) {
+          const strikerIdx = nextBulkStrike === 1 ? nextBulkA2 : nextBulkA1;
+          if (typeof strikerIdx === 'number' && nextBulkStats[strikerIdx]) {
+            nextBulkStats[strikerIdx] = {
+              ...nextBulkStats[strikerIdx],
+              isOut: true,
+              yetToBat: false,
+              wicketType: nextBulkStats[strikerIdx].wicketType && nextBulkStats[strikerIdx].wicketType !== 'not out'
+                ? nextBulkStats[strikerIdx].wicketType
+                : 'out',
+            };
+          }
+          bulkPair = resolveActiveBatterIndices(nextBulkStats, nextBulkA1, nextBulkA2);
+          nextBulkA1 = bulkPair.active1Idx;
+          nextBulkA2 = bulkPair.active2Idx;
+          if (typeof nextBulkA1 === 'number' && nextBulkStats[nextBulkA1]) {
+            nextBulkStats[nextBulkA1] = { ...nextBulkStats[nextBulkA1], yetToBat: false, wicketType: 'not out' };
+          }
+          if (typeof nextBulkA2 === 'number' && nextBulkStats[nextBulkA2]) {
+            nextBulkStats[nextBulkA2] = { ...nextBulkStats[nextBulkA2], yetToBat: false, wicketType: 'not out' };
+          }
+        }
+        if (nextBulkStrike === 1 && nextBulkA2 === null && nextBulkA1 !== null) nextBulkStrike = 0;
+        else if (nextBulkStrike === 0 && nextBulkA1 === null && nextBulkA2 !== null) nextBulkStrike = 1;
+      }
+
+      const bpoBulk = prev.format === '100' ? 5 : ballsPerOver;
+      const { nextLiveBowlerStats: nextBulkBwStats, nextTeamBowlingStats: nextBulkTeamBwStats } = applyBallToBowlingStats({
+        liveBowlerStats: prev.liveBowlerStats,
+        liveBowlerName: prev.liveBowler,
+        bowlerList: isT1Bulk ? prev.playerList2 : prev.playerList1,
+        teamBowlingStats: isT1Bulk ? prev.team1BowlingStats : prev.team2BowlingStats,
+        bowlerRunsToAdd: runs,
+        isLegalBall: ballsToAdd > 0,
+        isWicket: wickets > 0,
+        wicketType: wickets > 0 ? 'Bowled' : undefined,
+        ballsPerOver: bpoBulk,
+      });
+
       return {
         ...prev,
         score: nextScore,
@@ -8296,6 +8398,16 @@ export default function App() {
         isFinished: isMatchDoneNow ? true : false,
         finishedAt: isMatchDoneNow ? (prev.finishedAt || Date.now()) : undefined,
         sectionOverride: isMatchDoneNow ? 'finished' : 'live',
+        battingStats: nextBulkStats.length > 0 ? nextBulkStats : prev.battingStats,
+        team1BattingStats: isT1Bulk && nextBulkStats.length > 0 ? nextBulkStats : prev.team1BattingStats,
+        team2BattingStats: !isT1Bulk && nextBulkStats.length > 0 ? nextBulkStats : prev.team2BattingStats,
+        team1BowlingStats: isT1Bulk ? (nextBulkTeamBwStats ?? prev.team1BowlingStats) : prev.team1BowlingStats,
+        team2BowlingStats: !isT1Bulk ? (nextBulkTeamBwStats ?? prev.team2BowlingStats) : prev.team2BowlingStats,
+        liveBowler: nextBulkBwStats?.name ?? prev.liveBowler,
+        liveBowlerStats: nextBulkBwStats ?? prev.liveBowlerStats,
+        activeBatsman1Idx: nextBulkA1,
+        activeBatsman2Idx: nextBulkA2,
+        onStrikeIdx: nextBulkStrike,
         history: [bulkEvent, ...(prev.history || [])]
       };
     });
@@ -10577,6 +10689,8 @@ export default function App() {
       const bowlerRunsToAdd = (!isBye && !isLegBye) ? totalRuns : 0;
       const { nextLiveBowlerStats, nextTeamBowlingStats } = applyBallToBowlingStats({
         liveBowlerStats: prev.liveBowlerStats,
+        liveBowlerName: prev.liveBowler,
+        bowlerList: isT1Now ? prev.playerList2 : prev.playerList1,
         teamBowlingStats: isT1Now ? prev.team1BowlingStats : prev.team2BowlingStats,
         bowlerRunsToAdd,
         isLegalBall: !isExtraBallValue,
@@ -10630,10 +10744,21 @@ export default function App() {
                   team2BattingStats: !isT1First ? m.battingStats : m.team2BattingStats,
                   battingStats: (existingNextStats && existingNextStats.length > 0)
                     ? existingNextStats
-                    : nextPlayerList.map(name => ({ name, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false })),
+                    : nextPlayerList.map((name, idx) => ({
+                        name,
+                        runs: 0,
+                        balls: 0,
+                        fours: 0,
+                        sixes: 0,
+                        isOut: false,
+                        yetToBat: idx > 1,
+                        wicketType: idx <= 1 ? 'not out' : undefined,
+                      })),
                   activeBatsman1Idx: nextPlayerList.length > 0 ? 0 : null,
                   activeBatsman2Idx: nextPlayerList.length > 1 ? 1 : null,
                   onStrikeIdx: 0,
+                  liveBowler: undefined,
+                  liveBowlerStats: undefined,
                   firstInningsWickets: finalWickets,
                   target: m.target && m.target > 0 ? m.target : currentScore + 1,
                   targetMilestones: [{ runs: currentScore, over: m.maxOvers, condition: 'more', entries: [{ odd: 1.8, stake: 0 }] }]
@@ -10707,6 +10832,7 @@ export default function App() {
         team2BattingStats: !isT1Now ? nextBattingStats : prev.team2BattingStats,
         team1BowlingStats: isT1Now ? (nextTeamBowlingStats ?? prev.team1BowlingStats) : prev.team1BowlingStats,
         team2BowlingStats: !isT1Now ? (nextTeamBowlingStats ?? prev.team2BowlingStats) : prev.team2BowlingStats,
+        liveBowler: nextLiveBowlerStats?.name ?? prev.liveBowler,
         liveBowlerStats: nextLiveBowlerStats ?? prev.liveBowlerStats,
         history: newHistory,
         liveBallEvent: ballEventLabel,
@@ -10843,6 +10969,8 @@ export default function App() {
       const bowlerRunsToAdd = (!isB && !isLb) ? runs : 0;
       const { nextLiveBowlerStats, nextTeamBowlingStats } = applyBallToBowlingStats({
         liveBowlerStats: prev.liveBowlerStats,
+        liveBowlerName: prev.liveBowler,
+        bowlerList: isT1Now ? prev.playerList2 : prev.playerList1,
         teamBowlingStats: isT1Now ? prev.team1BowlingStats : prev.team2BowlingStats,
         bowlerRunsToAdd,
         isLegalBall: isLegal,
@@ -10892,6 +11020,7 @@ export default function App() {
         team2BattingStats: !isT1Now ? batApply.nextBattingStats : prev.team2BattingStats,
         team1BowlingStats: isT1Now ? (nextTeamBowlingStats ?? prev.team1BowlingStats) : prev.team1BowlingStats,
         team2BowlingStats: !isT1Now ? (nextTeamBowlingStats ?? prev.team2BowlingStats) : prev.team2BowlingStats,
+        liveBowler: nextLiveBowlerStats?.name ?? prev.liveBowler,
         liveBowlerStats: nextLiveBowlerStats ?? prev.liveBowlerStats,
         battingStats: batApply.nextBattingStats,
         activeBatsman1Idx: batApply.nextActive1,
@@ -10983,7 +11112,7 @@ export default function App() {
         return prev;
       }
 
-      stats[nextAvailableIdx] = { ...stats[nextAvailableIdx], yetToBat: false };
+      stats[nextAvailableIdx] = { ...stats[nextAvailableIdx], yetToBat: false, wicketType: 'not out' };
       return {
         ...prev,
         battingStats: stats,
@@ -11029,8 +11158,8 @@ export default function App() {
       if (teamChanged) {
         const newList = tempEditScore.battingTeam === prev.team1 ? (prev.playerList1 || []) : (prev.playerList2 || []);
         if (newList.length > 0) {
-          next.battingStats = newList.map(name => ({
-            name, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false
+          next.battingStats = newList.map((name, idx) => ({
+            name, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: idx > 1, wicketType: idx <= 1 ? 'not out' : undefined
           }));
           next.activeBatsman1Idx = 0;
           next.activeBatsman2Idx = 1;
@@ -11074,7 +11203,7 @@ export default function App() {
         ...tempEditPlayer,
         name: cleanEditedName || tempEditPlayer.name,
         yetToBat: false,
-        wicketType: tempEditPlayer.isOut ? tempEditPlayer.wicketType : undefined
+        wicketType: tempEditPlayer.isOut ? (tempEditPlayer.wicketType || 'out') : 'not out'
       };
       const updatedPList1 = !isT2Bat && prev.playerList1 && editingPlayerIdx < prev.playerList1.length && cleanEditedName
         ? prev.playerList1.map((n, i) => (i === editingPlayerIdx ? cleanEditedName : n))
@@ -11083,11 +11212,25 @@ export default function App() {
         ? prev.playerList2.map((n, i) => (i === editingPlayerIdx ? cleanEditedName : n))
         : prev.playerList2;
 
+      const resolvedPair = resolveActiveBatterIndices(stats, prev.activeBatsman1Idx, prev.activeBatsman2Idx);
+      if (typeof resolvedPair.active1Idx === 'number' && stats[resolvedPair.active1Idx]) {
+        stats[resolvedPair.active1Idx] = { ...stats[resolvedPair.active1Idx], yetToBat: false, wicketType: 'not out' };
+      }
+      if (typeof resolvedPair.active2Idx === 'number' && stats[resolvedPair.active2Idx]) {
+        stats[resolvedPair.active2Idx] = { ...stats[resolvedPair.active2Idx], yetToBat: false, wicketType: 'not out' };
+      }
+      let nextStrike = prev.onStrikeIdx ?? 0;
+      if (nextStrike === 1 && resolvedPair.active2Idx === null && resolvedPair.active1Idx !== null) nextStrike = 0;
+      else if (nextStrike === 0 && resolvedPair.active1Idx === null && resolvedPair.active2Idx !== null) nextStrike = 1;
+
       return {
         ...prev,
         battingStats: stats,
         team1BattingStats: !isT2Bat ? stats : prev.team1BattingStats,
         team2BattingStats: isT2Bat ? stats : prev.team2BattingStats,
+        activeBatsman1Idx: resolvedPair.active1Idx,
+        activeBatsman2Idx: resolvedPair.active2Idx,
+        onStrikeIdx: nextStrike,
         playerList1: updatedPList1,
         playerList2: updatedPList2
       };

@@ -37,6 +37,8 @@ import {
   isUnmappedPlayerCode,
   selectFresherBattingStats,
   resolveActiveBatterIndices,
+  mergeBowlingStatsLists,
+  normalizePlayerNameKey,
   reconcileRecentOversWithBallCount
 } from '../utils/batterStatsSync';
 
@@ -151,6 +153,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const [newPlayerTeam1, setNewPlayerTeam1] = useState('');
   const [newPlayerTeam2, setNewPlayerTeam2] = useState('');
   const [showAddPlayerInput, setShowAddPlayerInput] = useState<'team1' | 'team2' | null>(null);
+  const [newBowlerName, setNewBowlerName] = useState('');
+  const [showAddBowlerForTeam, setShowAddBowlerForTeam] = useState<1 | 2 | null>(null);
 
   const curOversNum = Math.floor(match.balls / ballsPerOver);
   const curBallsInOver = match.balls % ballsPerOver;
@@ -381,7 +385,14 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       b => b && b.name && !/^[A-Z0-9]{1,4}$/i.test(b.name.trim())
     ) || [];
 
-    const bowlersList: BowlerStats[] = rawDedicated.map(normalizeBowlerStats);
+    const bowlersList: BowlerStats[] = (
+      mergeBowlingStatsLists(
+        rawDedicated,
+        undefined,
+        isTeamBatting ? match.liveBowlerStats : undefined,
+        ballsPerOver || 6
+      ) || rawDedicated
+    ).map(normalizeBowlerStats);
 
     if (bowlersList.length === 0) {
       const inningsBatters = (teamNum === 1 ? team1Data.players : team2Data.players) || [];
@@ -404,16 +415,6 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
           maidens: 0,
           economy: '0.00'
         });
-      }
-    }
-
-    if (isTeamBatting && match.liveBowlerStats && match.liveBowlerStats.name && !/^[A-Z0-9]{1,4}$/i.test(match.liveBowlerStats.name.trim())) {
-      const liveBw = normalizeBowlerStats(match.liveBowlerStats);
-      const existingIdx = bowlersList.findIndex(b => b.name.toLowerCase() === liveBw.name.toLowerCase());
-      if (existingIdx !== -1) {
-        bowlersList[existingIdx] = { ...bowlersList[existingIdx], ...liveBw };
-      } else {
-        bowlersList.push(liveBw);
       }
     }
 
@@ -514,6 +515,69 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     });
   };
 
+  const handleSelectActiveBowler = (teamNum: 1 | 2, targetBowler: BowlerStats) => {
+    const cleanName = String(targetBowler.name || '').replace(/\*+$/, '').trim();
+    if (!cleanName) return;
+    onUpdateMatch((prev) => {
+      const bpo = prev.format === '100' ? 5 : (ballsPerOver || 6);
+      const existingList = (teamNum === 1 ? prev.team1BowlingStats : prev.team2BowlingStats) || [];
+      const mergedList = mergeBowlingStatsLists(
+        existingList,
+        [targetBowler],
+        prev.liveBowlerStats,
+        bpo
+      ) || [normalizeBowlerStats(targetBowler)];
+      const chosen =
+        mergedList.find((b) => normalizePlayerNameKey(b.name) === normalizePlayerNameKey(cleanName)) ||
+        normalizeBowlerStats(targetBowler);
+      return {
+        ...prev,
+        liveBowler: chosen.name,
+        liveBowlerStats: chosen,
+        team1BowlingStats: teamNum === 1 ? mergedList : prev.team1BowlingStats,
+        team2BowlingStats: teamNum === 2 ? mergedList : prev.team2BowlingStats,
+      };
+    });
+    toast.success(lang === 'bn' ? `${cleanName} এখন বোলিং করছেন` : `${cleanName} set as active bowler`);
+  };
+
+  const handleAddBowlerToTeam = (teamNum: 1 | 2) => {
+    const cleanName = newBowlerName.trim();
+    if (!cleanName) return;
+    const isThisTeamBatting = (teamNum === 1 && !isT2Batting) || (teamNum === 2 && isT2Batting);
+    onUpdateMatch((prev) => {
+      const bpo = prev.format === '100' ? 5 : (ballsPerOver || 6);
+      const existingList = (teamNum === 1 ? prev.team1BowlingStats : prev.team2BowlingStats) || [];
+      const newEntry: BowlerStats = {
+        name: cleanName,
+        wickets: 0,
+        runs: 0,
+        overs: '0.0',
+        maidens: 0,
+        economy: '0.00',
+        balls: 0,
+      };
+      const mergedList = mergeBowlingStatsLists(
+        existingList,
+        [newEntry],
+        isThisTeamBatting ? prev.liveBowlerStats : undefined,
+        bpo
+      ) || [newEntry];
+      const addedOrMatched =
+        mergedList.find((b) => normalizePlayerNameKey(b.name) === normalizePlayerNameKey(cleanName)) || newEntry;
+      return {
+        ...prev,
+        team1BowlingStats: teamNum === 1 ? mergedList : prev.team1BowlingStats,
+        team2BowlingStats: teamNum === 2 ? mergedList : prev.team2BowlingStats,
+        liveBowler: isThisTeamBatting ? addedOrMatched.name : prev.liveBowler,
+        liveBowlerStats: isThisTeamBatting ? addedOrMatched : prev.liveBowlerStats,
+      };
+    });
+    setNewBowlerName('');
+    setShowAddBowlerForTeam(null);
+    toast.success(lang === 'bn' ? `${cleanName} বোলিং স্কোরকার্ডে যুক্ত হয়েছে` : `${cleanName} added to bowling scorecard`);
+  };
+
   const handleTogglePlayerOut = (teamNum: 1 | 2, playerIdx: number) => {
     onUpdateMatch((prev) => {
       const isThisTeamBatting = (teamNum === 1 && !isT2Batting) || (teamNum === 2 && isT2Batting);
@@ -529,17 +593,40 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       const targetPlayer = baseStats[playerIdx];
       if (!targetPlayer) return prev;
 
+      const nextOutState = !targetPlayer.isOut;
       baseStats[playerIdx] = {
         ...targetPlayer,
-        isOut: !targetPlayer.isOut,
-        wicketType: !targetPlayer.isOut ? (lang === 'bn' ? 'আউট' : 'Out') : undefined
+        isOut: nextOutState,
+        yetToBat: false,
+        wicketType: nextOutState ? (targetPlayer.wicketType && targetPlayer.wicketType !== 'not out' ? targetPlayer.wicketType : (lang === 'bn' ? 'আউট' : 'Out')) : 'not out'
       };
+
+      let nextA1 = prev.activeBatsman1Idx;
+      let nextA2 = prev.activeBatsman2Idx;
+      let nextStrike = prev.onStrikeIdx ?? 0;
+
+      if (isThisTeamBatting) {
+        const resolved = resolveActiveBatterIndices(baseStats, prev.activeBatsman1Idx, prev.activeBatsman2Idx);
+        nextA1 = resolved.active1Idx;
+        nextA2 = resolved.active2Idx;
+        if (typeof nextA1 === 'number' && baseStats[nextA1]) {
+          baseStats[nextA1] = { ...baseStats[nextA1], yetToBat: false, wicketType: 'not out' };
+        }
+        if (typeof nextA2 === 'number' && baseStats[nextA2]) {
+          baseStats[nextA2] = { ...baseStats[nextA2], yetToBat: false, wicketType: 'not out' };
+        }
+        if (nextStrike === 1 && nextA2 === null && nextA1 !== null) nextStrike = 0;
+        else if (nextStrike === 0 && nextA1 === null && nextA2 !== null) nextStrike = 1;
+      }
 
       return {
         ...prev,
         battingStats: isThisTeamBatting ? baseStats : prev.battingStats,
         team1BattingStats: teamNum === 1 ? baseStats : prev.team1BattingStats,
-        team2BattingStats: teamNum === 2 ? baseStats : prev.team2BattingStats
+        team2BattingStats: teamNum === 2 ? baseStats : prev.team2BattingStats,
+        activeBatsman1Idx: isThisTeamBatting ? nextA1 : prev.activeBatsman1Idx,
+        activeBatsman2Idx: isThisTeamBatting ? nextA2 : prev.activeBatsman2Idx,
+        onStrikeIdx: isThisTeamBatting ? nextStrike : prev.onStrikeIdx,
       };
     });
   };
@@ -564,8 +651,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     const panelNonStrikerBatter = onStrikeIdx === 1 ? b1 : b2;
     const panelStrikerSlot: 1 | 2 = onStrikeIdx === 1 ? 2 : 1;
     const panelNonStrikerSlot: 1 | 2 = onStrikeIdx === 1 ? 1 : 2;
-    const panelStrikerIdx = (onStrikeIdx === 1 ? safePanelActive2Idx : safePanelActive1Idx) ?? 0;
-    const panelNonStrikerIdx = (onStrikeIdx === 1 ? safePanelActive1Idx : safePanelActive2Idx) ?? 1;
+    const panelStrikerIdx = onStrikeIdx === 1 ? safePanelActive2Idx : safePanelActive1Idx;
+    const panelNonStrikerIdx = onStrikeIdx === 1 ? safePanelActive1Idx : safePanelActive2Idx;
 
     return (
       <div
@@ -672,8 +759,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 <motion.div
                   layout
                   key={`crease-b-${batter?.name || slot}-${isStrike ? 'striker' : 'nonstriker'}`}
-                  onClick={() => onSelectBatter(slot, idx)}
-                  className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                  onClick={() => typeof idx === 'number' && onSelectBatter(slot, idx)}
+                  className={`p-2.5 rounded-xl border transition-all ${typeof idx === 'number' ? 'cursor-pointer' : 'opacity-65'} flex items-center justify-between gap-2 ${
                     isStrike
                       ? 'bg-emerald-500/15 border-emerald-400/50 text-white shadow-sm'
                       : 'bg-slate-900/90 border-white/10 text-slate-200 hover:border-white/20'
@@ -682,9 +769,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1">
                       <span className="text-xs font-black truncate">
-                        {String(batter?.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? `ব্যাটার ${slot}` : `Batter ${slot}`)}
+                        {batter
+                          ? (String(batter.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? `ব্যাটার ${slot}` : `Batter ${slot}`))
+                          : (lang === 'bn' ? 'অপেক্ষমাণ' : 'Next Batter')}
                       </span>
-                      {isStrike && (
+                      {batter && isStrike && (
                         <span className="text-emerald-400 font-black text-xs">*</span>
                       )}
                     </div>
@@ -978,7 +1067,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
           const bowlingTeamLabel = teamNum === 1 ? cleanT2 : cleanT1;
           return (
             <div className="border-t border-white/10 bg-slate-950/95">
-              <div className="px-3.5 py-2 bg-gradient-to-r from-cyan-950/70 via-slate-900 to-slate-900 border-b border-white/10 flex items-center justify-between gap-2">
+              <div className="px-3.5 py-2 bg-gradient-to-r from-cyan-950/70 via-slate-900 to-slate-900 border-b border-white/10 flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs">🎯</span>
                   <span className="text-[11px] font-black uppercase tracking-wider text-cyan-300">
@@ -987,10 +1076,53 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                       : `Bowling Scorecard (${bowlingTeamLabel})`}
                   </span>
                 </div>
-                <span className="text-[10px] font-mono text-slate-400">
-                  {inningsBowlers.length} {lang === 'bn' ? 'বোলার' : 'Bowlers'}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {inningsBowlers.length} {lang === 'bn' ? 'বোলার' : 'Bowlers'}
+                  </span>
+                  {!isFinished && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddBowlerForTeam(showAddBowlerForTeam === teamNum ? null : teamNum)}
+                      className="px-2 py-0.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-all"
+                    >
+                      <Plus size={10} />
+                      <span>{lang === 'bn' ? 'বোলার' : 'Bowler'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
+              <AnimatePresence>
+                {showAddBowlerForTeam === teamNum && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden border-b border-white/10 bg-slate-900/90"
+                  >
+                    <div className="p-2.5 flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newBowlerName}
+                        onChange={(e) => setNewBowlerName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleAddBowlerToTeam(teamNum);
+                        }}
+                        placeholder={lang === 'bn' ? `${bowlingTeamLabel} বোলারের নাম লিখুন...` : `Enter ${bowlingTeamLabel} bowler name...`}
+                        className="flex-1 bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-xl px-3 py-1.5 text-xs text-white outline-none"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleAddBowlerToTeam(teamNum)}
+                        className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {lang === 'bn' ? 'যোগ করুন' : 'Add'}
+                      </button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -1015,7 +1147,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                         isCurrentlyBatting &&
                         !isFinished &&
                         match.liveBowlerStats &&
-                        match.liveBowlerStats.name.toLowerCase() === bw.name.toLowerCase();
+                        normalizePlayerNameKey(match.liveBowlerStats.name) === normalizePlayerNameKey(bw.name);
                       return (
                         <tr
                           key={`team-${teamNum}-bw-${bIdx}-${bw.name}`}
@@ -1033,11 +1165,23 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                               {onOpenPlayerProfile && (
                                 <User size={10} className="text-cyan-400/80 shrink-0" />
                               )}
-                              {isActiveBowler && (
+                              {isActiveBowler ? (
                                 <span className="px-1.5 py-0.2 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-300 text-[8px] font-black uppercase shrink-0">
                                   BOWL
                                 </span>
-                              )}
+                              ) : (isCurrentlyBatting && !isFinished && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSelectActiveBowler(teamNum, bw);
+                                  }}
+                                  className="px-1.5 py-0.2 rounded bg-white/10 hover:bg-cyan-500/25 border border-white/15 hover:border-cyan-400/50 text-slate-300 hover:text-cyan-200 text-[8px] font-bold uppercase cursor-pointer shrink-0 transition-colors"
+                                  title={lang === 'bn' ? 'এই বোলারকে সক্রিয় করুন' : 'Set as active bowler'}
+                                >
+                                  {lang === 'bn' ? 'বোলিং' : 'Bowl'}
+                                </button>
+                              ))}
                             </div>
                           </td>
                           <td className="py-2.5 px-1.5 text-center font-mono text-slate-300">{bw.overs || '0.0'}</td>
@@ -1122,37 +1266,27 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     active1Idx,
     active2Idx
   );
-  const resolvedB1Idx = cardResolved1 ?? 0;
-  const safeB2Idx =
-    cardResolved2 !== null && cardResolved2 !== resolvedB1Idx
-      ? cardResolved2
-      : (activeBattingPlayers.length > 1 ? (resolvedB1Idx === 0 ? 1 : 0) : resolvedB1Idx);
 
-  const strikerIdx = onStrikeIdx === 1 ? safeB2Idx : resolvedB1Idx;
-  const nonStrikerIdx = onStrikeIdx === 1 ? resolvedB1Idx : safeB2Idx;
-  const rawStriker = activeBattingPlayers[strikerIdx] || {
-    name: lang === 'bn' ? 'ব্যাটসম্যান ১' : 'Batter 1',
-    runs: 0,
-    balls: 0,
-    fours: 0,
-    sixes: 0,
-    isOut: false
-  };
-  const rawNonStriker = activeBattingPlayers[nonStrikerIdx] || {
-    name: lang === 'bn' ? 'ব্যাটসম্যান ২' : 'Batter 2',
-    runs: 0,
-    balls: 0,
-    fours: 0,
-    sixes: 0,
-    isOut: false
-  };
+  const resolvedB1Idx = cardResolved1;
+  const resolvedB2Idx = cardResolved2 !== null && cardResolved2 !== resolvedB1Idx ? cardResolved2 : null;
+
+  const strikerIdx = onStrikeIdx === 1 ? (resolvedB2Idx ?? resolvedB1Idx ?? -1) : (resolvedB1Idx ?? resolvedB2Idx ?? -1);
+  const nonStrikerIdx = strikerIdx === resolvedB1Idx ? (resolvedB2Idx ?? -1) : (resolvedB1Idx ?? -1);
+
+  const rawStriker = strikerIdx >= 0 ? activeBattingPlayers[strikerIdx] : undefined;
+  const rawNonStriker = nonStrikerIdx >= 0 ? activeBattingPlayers[nonStrikerIdx] : undefined;
+
   const strikerBatter = {
-    ...rawStriker,
-    name: String(rawStriker.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? 'ব্যাটসম্যান ১' : 'Batter 1')
+    ...(rawStriker || { runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false }),
+    name: rawStriker
+      ? (String(rawStriker.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? 'ব্যাটসম্যান ১' : 'Batter 1'))
+      : (lang === 'bn' ? 'অপেক্ষমাণ ব্যাটার' : 'Next Batter')
   };
   const nonStrikerBatter = {
-    ...rawNonStriker,
-    name: String(rawNonStriker.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? 'ব্যাটসম্যান ২' : 'Batter 2')
+    ...(rawNonStriker || { runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false }),
+    name: rawNonStriker
+      ? (String(rawNonStriker.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? 'ব্যাটসম্যান ২' : 'Batter 2'))
+      : (lang === 'bn' ? 'অপেক্ষমাণ ব্যাটার' : 'Next Batter')
   };
 
   const strikerSR = strikerBatter.balls > 0 ? ((strikerBatter.runs / strikerBatter.balls) * 100).toFixed(1) : '0.0';
@@ -2364,12 +2498,12 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               initial={{ opacity: 0.65, x: -8 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ duration: 0.22, ease: 'easeOut' }}
-              onClick={() => onEditPlayer(strikerIdx)}
-              className="px-2.5 sm:px-3.5 py-2.5 hover:bg-white/[0.04] transition-colors cursor-pointer min-w-0"
+              onClick={() => strikerIdx >= 0 && onEditPlayer(strikerIdx)}
+              className={`px-2.5 sm:px-3.5 py-2.5 hover:bg-white/[0.04] transition-colors min-w-0 ${strikerIdx >= 0 ? 'cursor-pointer' : 'opacity-70'}`}
               title={lang === 'bn' ? 'ব্যাটসম্যান এডিট করতে ক্লিক করুন' : 'Click to edit batter'}
             >
               <div className="font-bold text-xs sm:text-sm text-white break-words leading-tight">
-                {strikerBatter.name}*
+                {strikerBatter.name}{strikerIdx >= 0 ? '*' : ''}
               </div>
               <div className="flex items-baseline gap-1 mt-1 font-mono tabular-nums">
                 <motion.span
@@ -2398,8 +2532,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               initial={{ opacity: 0.65, x: 8 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ duration: 0.22, ease: 'easeOut' }}
-              onClick={() => onEditPlayer(nonStrikerIdx)}
-              className="px-2.5 sm:px-3.5 py-2.5 hover:bg-white/[0.04] transition-colors cursor-pointer min-w-0"
+              onClick={() => nonStrikerIdx >= 0 && onEditPlayer(nonStrikerIdx)}
+              className={`px-2.5 sm:px-3.5 py-2.5 hover:bg-white/[0.04] transition-colors min-w-0 ${nonStrikerIdx >= 0 ? 'cursor-pointer' : 'opacity-70'}`}
               title={lang === 'bn' ? 'ব্যাটসম্যান এডিট করতে ক্লিক করুন' : 'Click to edit batter'}
             >
               <div className="font-bold text-xs sm:text-sm text-white break-words leading-tight">

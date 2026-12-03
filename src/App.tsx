@@ -158,6 +158,13 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Input } from '@/components/ui/input';
 import { BallEvent, MatchState, PlayerStats, BowlerStats, TargetMilestone, ScheduleEvent, TournamentFolder, getShortTeamName, formatShortMatchTitle } from './types';
+import {
+  selectFresherBattingStats,
+  resolveActiveBatterIndices,
+  mergeLiveBatsmenIntoStats,
+  applyBallToBattingStats,
+  applyBallToBowlingStats
+} from './utils/batterStatsSync';
 import { 
   MatchCountdownHero, 
   MatchCountdownBadge, 
@@ -6447,6 +6454,24 @@ export default function App() {
         const isLiveBatT2 = areCricketTeamsSame(rawLiveBat, next.team2) && !areCricketTeamsSame(rawLiveBat, next.team1);
         next.battingTeam = isLiveBatT2 ? next.team2 : next.team1;
         next.bowlingTeam = isLiveBatT2 ? next.team1 : next.team2;
+
+        // Protect newer local manual scoring against stale background auto-poll responses for the same innings
+        const isSameInningsLocallyAhead =
+          !isManual &&
+          !urlChanged &&
+          prev.isUpcoming === false &&
+          !isUpcNow &&
+          !isFinNow &&
+          Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam)) &&
+          typeof live.totalBalls === 'number' &&
+          typeof live.score === 'number' &&
+          prev.balls > live.totalBalls &&
+          prev.score > live.score;
+
+        if (isSameInningsLocallyAhead) {
+          return prev;
+        }
+
         if (isUpcNow && !matchHasLocalCrkProgress) {
           next.score = 0;
           next.wickets = 0;
@@ -6542,61 +6567,61 @@ export default function App() {
         const mappedLivePList1 = liveSwappedVsLocal ? live.playerList2 : live.playerList1;
         const mappedLivePList2 = liveSwappedVsLocal ? live.playerList1 : live.playerList2;
 
-        if (Array.isArray(mappedLiveT1Stats) && mappedLiveT1Stats.length > 0) {
-          next.team1BattingStats = mappedLiveT1Stats;
-        }
-        if (Array.isArray(mappedLiveT2Stats) && mappedLiveT2Stats.length > 0) {
-          next.team2BattingStats = mappedLiveT2Stats;
-        }
-        if (Array.isArray(mappedLiveT1Bowlers) && mappedLiveT1Bowlers.length > 0) {
-          next.team1BowlingStats = mappedLiveT1Bowlers;
-        }
-        if (Array.isArray(mappedLiveT2Bowlers) && mappedLiveT2Bowlers.length > 0) {
-          next.team2BowlingStats = mappedLiveT2Bowlers;
-        }
-        if (Array.isArray(mappedLivePList1) && mappedLivePList1.length > 0) {
-          next.playerList1 = mappedLivePList1;
-        }
-        if (Array.isArray(mappedLivePList2) && mappedLivePList2.length > 0) {
-          next.playerList2 = mappedLivePList2;
-        }
+        if (!isUpcNow || matchHasLocalCrkProgress) {
+          if (Array.isArray(mappedLiveT1Stats) && mappedLiveT1Stats.length > 0) {
+            next.team1BattingStats = mappedLiveT1Stats;
+          }
+          if (Array.isArray(mappedLiveT2Stats) && mappedLiveT2Stats.length > 0) {
+            next.team2BattingStats = mappedLiveT2Stats;
+          }
+          if (Array.isArray(mappedLiveT1Bowlers) && mappedLiveT1Bowlers.length > 0) {
+            next.team1BowlingStats = mappedLiveT1Bowlers;
+          }
+          if (Array.isArray(mappedLiveT2Bowlers) && mappedLiveT2Bowlers.length > 0) {
+            next.team2BowlingStats = mappedLiveT2Bowlers;
+          }
+          if (Array.isArray(mappedLivePList1) && mappedLivePList1.length > 0) {
+            next.playerList1 = mappedLivePList1;
+          }
+          if (Array.isArray(mappedLivePList2) && mappedLivePList2.length > 0) {
+            next.playerList2 = mappedLivePList2;
+          }
 
-        const activeMappedTeamStats = isLiveBatT2 ? mappedLiveT2Stats : mappedLiveT1Stats;
-        if (Array.isArray(activeMappedTeamStats) && activeMappedTeamStats.length > 0) {
-          next.battingStats = activeMappedTeamStats;
-        } else if (Array.isArray(live.battingStats) && live.battingStats.length > 0) {
-          next.battingStats = live.battingStats;
+          const activeMappedTeamStats = isLiveBatT2 ? mappedLiveT2Stats : mappedLiveT1Stats;
+          if (Array.isArray(activeMappedTeamStats) && activeMappedTeamStats.length > 0) {
+            next.battingStats = activeMappedTeamStats;
+          } else if (Array.isArray(live.battingStats) && live.battingStats.length > 0) {
+            next.battingStats = live.battingStats;
+          }
+
+          // Merge real-time sv3 / live batsmen by name into active battingStats & active team stats
+          if (Array.isArray(live.batsmen) && live.batsmen.length > 0) {
+            const mergedActive = mergeLiveBatsmenIntoStats(next.battingStats, live.batsmen);
+            if (mergedActive && mergedActive.length > 0) {
+              next.battingStats = mergedActive;
+              if (isLiveBatT2) {
+                next.team2BattingStats = mergeLiveBatsmenIntoStats(next.team2BattingStats || mergedActive, live.batsmen);
+              } else {
+                next.team1BattingStats = mergeLiveBatsmenIntoStats(next.team1BattingStats || mergedActive, live.batsmen);
+              }
+            }
+          }
         }
 
         // Validate / resolve active not-out batter indices against current battingStats
         const curBatArr = next.battingStats || [];
-        const activeNotOutList = curBatArr
-          .map((p, idx) => (!p.isOut && !p.yetToBat && (p.balls > 0 || p.runs > 0 || p.wicketType === 'not out') ? idx : -1))
-          .filter(idx => idx !== -1);
         const candB1 = typeof live.activeBatsman1Idx === 'number' ? live.activeBatsman1Idx : next.activeBatsman1Idx;
         const candB2 = typeof live.activeBatsman2Idx === 'number' ? live.activeBatsman2Idx : next.activeBatsman2Idx;
-        if (typeof candB1 === 'number' && curBatArr[candB1] && !curBatArr[candB1].isOut && !curBatArr[candB1].yetToBat) {
-          next.activeBatsman1Idx = candB1;
-        } else if (activeNotOutList.length > 0) {
-          next.activeBatsman1Idx = activeNotOutList[0];
+        const resolvedIdxPair = resolveActiveBatterIndices(curBatArr, candB1, candB2);
+        if (resolvedIdxPair.active1Idx !== null) {
+          next.activeBatsman1Idx = resolvedIdxPair.active1Idx;
         } else if (typeof live.activeBatsman1Idx === 'number') {
           next.activeBatsman1Idx = live.activeBatsman1Idx;
         }
-        if (
-          typeof candB2 === 'number' &&
-          candB2 !== next.activeBatsman1Idx &&
-          curBatArr[candB2] &&
-          !curBatArr[candB2].isOut &&
-          !curBatArr[candB2].yetToBat
-        ) {
-          next.activeBatsman2Idx = candB2;
-        } else {
-          const fallbackB2 = activeNotOutList.find(i => i !== next.activeBatsman1Idx);
-          if (fallbackB2 !== undefined) {
-            next.activeBatsman2Idx = fallbackB2;
-          } else if (typeof live.activeBatsman2Idx === 'number' && live.activeBatsman2Idx !== next.activeBatsman1Idx) {
-            next.activeBatsman2Idx = live.activeBatsman2Idx;
-          }
+        if (resolvedIdxPair.active2Idx !== null) {
+          next.activeBatsman2Idx = resolvedIdxPair.active2Idx;
+        } else if (typeof live.activeBatsman2Idx === 'number' && live.activeBatsman2Idx !== next.activeBatsman1Idx) {
+          next.activeBatsman2Idx = live.activeBatsman2Idx;
         }
 
         if (typeof live.onStrikeIdx === 'number') {
@@ -6757,16 +6782,17 @@ export default function App() {
           setLastBallPhase('digit_or_wicket');
         }
 
-        // Sync active batsmen only as fallback if full battingStats scorecard wasn't already populated
-        if ((!next.battingStats || next.battingStats.length === 0) && Array.isArray(live.batsmen) && live.batsmen.length > 0) {
-          next.battingStats = live.batsmen.map((b: any) => ({
-            name: b.name || "Batsman",
-            runs: b.runs || 0,
-            balls: b.balls || 0,
-            fours: b.fours || 0,
-            sixes: b.sixes || 0,
-            isOut: false
-          }));
+        // Ensure active team stats retain merged live.batsmen even if primary battingStats was already present
+        if (Array.isArray(live.batsmen) && live.batsmen.length > 0 && (!isUpcNow || matchHasLocalCrkProgress)) {
+          const mergedBatters = mergeLiveBatsmenIntoStats(next.battingStats, live.batsmen);
+          if (mergedBatters && mergedBatters.length > 0) {
+            next.battingStats = mergedBatters;
+            if (isLiveBatT2) {
+              next.team2BattingStats = mergeLiveBatsmenIntoStats(next.team2BattingStats || mergedBatters, live.batsmen);
+            } else {
+              next.team1BattingStats = mergeLiveBatsmenIntoStats(next.team1BattingStats || mergedBatters, live.batsmen);
+            }
+          }
         }
 
         return next;
@@ -10463,114 +10489,87 @@ export default function App() {
       });
     }
 
-    const newEvent: BallEvent = {
-      type: ballType,
-      runs: totalRuns,
-      isWicket,
-      isExtra: isAnyExtra,
-      isWide,
-      isNoBall,
-      isBye,
-      isLegBye,
-      totalBallsAtEvent: match.balls + (isExtraBallValue ? 0 : 1),
-      timestamp: Date.now(),
-      wicketType: wicketTypeInput || (isWicket ? t.wicketTypes.bowled : undefined),
-      wasFreeHit: isFreeHit,
-      score: match.score + totalRuns,
-      wickets: match.wickets + (isWicket ? 1 : 0),
-      balls: match.balls + (isExtraBallValue ? 0 : 1),
-      strikerIdx: match.onStrikeIdx === 0 ? match.activeBatsman1Idx : match.activeBatsman2Idx,
-      active1Idx: match.activeBatsman1Idx,
-      active2Idx: match.activeBatsman2Idx,
-      onStrikeIdx: match.onStrikeIdx,
-      runsOnly: runs,
-    };
+    const wicketLabel = wicketTypeInput || (isWicket ? t.wicketTypes.bowled : undefined);
+    const eventTimestamp = Date.now();
 
     setMatch(prev => {
+      const bpo = prev.format === '100' ? 5 : ballsPerOver;
+      const isT1Now = !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) || areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
       const newBalls = prev.balls + (isExtraBallValue ? 0 : 1);
-      const newHistory = [newEvent, ...prev.history];
-
-      let nextBattingStats = prev.battingStats && prev.battingStats.length > 0 ? [...prev.battingStats] : [];
-      let nextStrikeIdx = prev.onStrikeIdx ?? 0;
-      let nextActive1: number | null = prev.activeBatsman1Idx ?? 0;
-      let nextActive2: number | null = prev.activeBatsman2Idx ?? 1;
-
-      // Ensure battingStats are initialized even if player list is empty so active batters can auto-swap
-      const currentList = prev.battingTeam === prev.team1 ? (prev.playerList1 || []) : (prev.playerList2 || []);
-      if (nextBattingStats.length === 0) {
-        const namesToUse = currentList.length >= 2
-          ? currentList
-          : Array.from({ length: 11 }, (_, i) => currentList[i] || `Batter ${i + 1}`);
-        nextBattingStats = namesToUse.map((name, idx) => ({
-          name: name || `Batter ${idx + 1}`,
-          runs: 0,
-          balls: 0,
-          fours: 0,
-          sixes: 0,
-          isOut: false,
-          yetToBat: idx > 1,
-        }));
-      }
-
-      // Ensure active batters are marked as not yetToBat
-      if (typeof nextActive1 === 'number' && nextBattingStats[nextActive1]) {
-        nextBattingStats[nextActive1] = { ...nextBattingStats[nextActive1], yetToBat: false };
-      }
-      if (typeof nextActive2 === 'number' && nextBattingStats[nextActive2]) {
-        nextBattingStats[nextActive2] = { ...nextBattingStats[nextActive2], yetToBat: false };
-      }
-
-      // Update active batsman stats
-      const currentStrikerIdx = nextStrikeIdx === 0 ? nextActive1 : nextActive2;
-      if (typeof currentStrikerIdx === 'number' && nextBattingStats[currentStrikerIdx]) {
-        const striker = { ...nextBattingStats[currentStrikerIdx], yetToBat: false };
-        if (!isWide) {
-          striker.balls += 1;
-        }
-        
-        // Rules: Wide, Byes, and Leg Byes runs are NOT added to batter's score
-        if (!isWide && !isBye && !isLegBye) {
-          striker.runs += runsToAdd;
-          if (runsToAdd === 4) striker.fours += 1;
-          if (runsToAdd === 6) striker.sixes += 1;
-        }
-        
-        if (isWicket) {
-          striker.isOut = true;
-          striker.wicketType = wicketTypeInput || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket);
-          
-          // Find next available batsman
-          const nextAvailableIdx = nextBattingStats.findIndex((p, idx) => 
-            !p.isOut && idx !== nextActive1 && idx !== nextActive2
-          );
-          if (nextAvailableIdx !== -1 && nextBattingStats[nextAvailableIdx]) {
-            nextBattingStats[nextAvailableIdx] = { ...nextBattingStats[nextAvailableIdx], yetToBat: false };
-          }
-          if (nextStrikeIdx === 0) nextActive1 = nextAvailableIdx !== -1 ? nextAvailableIdx : null;
-          else nextActive2 = nextAvailableIdx !== -1 ? nextAvailableIdx : null;
-        }
-        
-        nextBattingStats[currentStrikerIdx] = striker;
-      }
-
-      // Strike rotation: batters cross on odd runs scored off bat, byes, leg byes, or additional runs on wide/no-ball
-      if (runsToAdd % 2 !== 0 && !isWicket) {
-        nextStrikeIdx = nextStrikeIdx === 0 ? 1 : 0;
-      }
-      
-      // End of over strike rotation
-      if (!isExtraBallValue && newBalls > 0 && newBalls % ballsPerOver === 0) {
-        nextStrikeIdx = nextStrikeIdx === 0 ? 1 : 0;
-      }
-
-      // End of innings logic - show popup when overs completed or all wickets fallen
       const nextScoreAfterBall = prev.score + totalRuns;
       const nextWicketsAfterBall = prev.wickets + (isWicket ? 1 : 0);
-      if ((!isExtraBallValue && newBalls === activeMaxOvers * ballsPerOver) || nextWicketsAfterBall >= (prev.maxWickets ?? 10)) {
+
+      const dedicatedStats = isT1Now ? prev.team1BattingStats : prev.team2BattingStats;
+      const baseBattingStats = selectFresherBattingStats(prev.battingStats, dedicatedStats);
+      const currentList = isT1Now ? (prev.playerList1 || []) : (prev.playerList2 || []);
+
+      const {
+        nextBattingStats,
+        nextActive1,
+        nextActive2,
+        nextStrikeIdx,
+        creditedStrikerIdx,
+        preBallActive1,
+        preBallActive2,
+        preBallStrike,
+      } = applyBallToBattingStats({
+        prevStats: baseBattingStats,
+        playerList: currentList,
+        active1Cand: prev.activeBatsman1Idx,
+        active2Cand: prev.activeBatsman2Idx,
+        strikeCand: prev.onStrikeIdx,
+        runsToAdd,
+        isWide,
+        isNoBall,
+        isBye,
+        isLegBye,
+        isWicket,
+        wicketTypeLabel: wicketLabel || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket),
+        newBallsCount: newBalls,
+        ballsPerOver: bpo,
+      });
+
+      const recordedEvent: BallEvent = {
+        type: ballType,
+        runs: totalRuns,
+        isWicket,
+        isExtra: isAnyExtra,
+        isWide,
+        isNoBall,
+        isBye,
+        isLegBye,
+        totalBallsAtEvent: newBalls,
+        timestamp: eventTimestamp,
+        wicketType: wicketLabel,
+        wasFreeHit: isFreeHit,
+        score: nextScoreAfterBall,
+        wickets: nextWicketsAfterBall,
+        balls: newBalls,
+        strikerIdx: creditedStrikerIdx,
+        active1Idx: preBallActive1,
+        active2Idx: preBallActive2,
+        onStrikeIdx: preBallStrike,
+        runsOnly: runs,
+      };
+      const newHistory = [recordedEvent, ...prev.history];
+
+      const bowlerRunsToAdd = (!isBye && !isLegBye) ? totalRuns : 0;
+      const { nextLiveBowlerStats, nextTeamBowlingStats } = applyBallToBowlingStats({
+        liveBowlerStats: prev.liveBowlerStats,
+        teamBowlingStats: isT1Now ? prev.team1BowlingStats : prev.team2BowlingStats,
+        bowlerRunsToAdd,
+        isLegalBall: !isExtraBallValue,
+        isWicket,
+        wicketType: wicketLabel,
+        ballsPerOver: bpo,
+      });
+
+      // End of innings logic - show popup when overs completed or all wickets fallen
+      if ((!isExtraBallValue && newBalls === activeMaxOvers * bpo) || nextWicketsAfterBall >= (prev.maxWickets ?? 10)) {
         const finalScore = nextScoreAfterBall;
         const finalWickets = nextWicketsAfterBall;
-        const finalRR = newBalls > 0 ? ((finalScore / newBalls) * ballsPerOver).toFixed(2) : "0.00";
-        const finalOvStr = `${Math.floor(newBalls / ballsPerOver)}.${newBalls % ballsPerOver}`;
+        const finalRR = newBalls > 0 ? ((finalScore / newBalls) * bpo).toFixed(2) : "0.00";
+        const finalOvStr = `${Math.floor(newBalls / bpo)}.${newBalls % bpo}`;
         
         // Calculate Fall of Wickets (FOW)
         const fowEvents = [...newHistory]
@@ -10646,10 +10645,9 @@ export default function App() {
         ballEventLabel = `${runsToAdd}lb`;
       }
 
-      const isT1Now = !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) || areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
-      const curFormattedWithOv = `${nextScoreAfterBall}/${nextWicketsAfterBall} (${Math.floor(newBalls / ballsPerOver)}.${newBalls % ballsPerOver})`;
+      const curFormattedWithOv = `${nextScoreAfterBall}/${nextWicketsAfterBall} (${Math.floor(newBalls / bpo)}.${newBalls % bpo})`;
       const hasSecondInn = Boolean((prev.target && prev.target > 0) || prev.firstInningsScore || prev.firstInningsTotalScore);
-      const maxBallsForInn = activeMaxOvers * ballsPerOver;
+      const maxBallsForInn = activeMaxOvers * bpo;
       const maxWktsForInn = prev.maxWickets ?? 10;
       const isSecondInnDone =
         hasSecondInn &&
@@ -10686,6 +10684,9 @@ export default function App() {
         team2Score: !isT1Now ? curFormattedWithOv : prev.team2Score,
         team1BattingStats: isT1Now ? nextBattingStats : prev.team1BattingStats,
         team2BattingStats: !isT1Now ? nextBattingStats : prev.team2BattingStats,
+        team1BowlingStats: isT1Now ? (nextTeamBowlingStats ?? prev.team1BowlingStats) : prev.team1BowlingStats,
+        team2BowlingStats: !isT1Now ? (nextTeamBowlingStats ?? prev.team2BowlingStats) : prev.team2BowlingStats,
+        liveBowlerStats: nextLiveBowlerStats ?? prev.liveBowlerStats,
         history: newHistory,
         liveBallEvent: ballEventLabel,
         liveRecentBalls: [...(prev.liveRecentBalls || []).slice(-36), ballSymbol],
@@ -10738,15 +10739,58 @@ export default function App() {
     } else {
       runs = parseInt(outcome, 10) || 0;
     }
+    const runsToAddForBatter = (isWd || isNb) ? 0 : runs;
 
     setMatch(prev => {
+      const bpo = prev.format === '100' ? 5 : ballsPerOver;
+      const isT1Now = !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) || areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const currentList = isT1Now ? (prev.playerList1 || []) : (prev.playerList2 || []);
+
       // Loop over if all out or overs reached
       if (prev.wickets >= maxWkts || prev.balls >= maxBallsVal) {
+        const freshList = currentList.length >= 2
+          ? currentList
+          : Array.from({ length: 11 }, (_, i) => currentList[i] || `Batter ${i + 1}`);
+        const freshStats: PlayerStats[] = freshList.map((name, idx) => ({
+          name: name || `Batter ${idx + 1}`,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          isOut: false,
+          yetToBat: idx > 1,
+        }));
+        const resetBalls = isLegal ? 1 : 0;
+        const resetApply = applyBallToBattingStats({
+          prevStats: freshStats,
+          playerList: freshList,
+          active1Cand: 0,
+          active2Cand: 1,
+          strikeCand: 0,
+          runsToAdd: runsToAddForBatter,
+          isWide: isWd,
+          isNoBall: isNb,
+          isBye: isB,
+          isLegBye: isLb,
+          isWicket: isWkt,
+          wicketTypeLabel: isWkt ? 'bowled' : undefined,
+          newBallsCount: resetBalls,
+          ballsPerOver: bpo,
+        });
+        const resetScoreStr = `${runs}/${isWkt ? 1 : 0} (0.${resetBalls})`;
         return {
           ...prev,
           score: runs,
           wickets: isWkt ? 1 : 0,
-          balls: isLegal ? 1 : 0,
+          balls: resetBalls,
+          team1Score: isT1Now ? resetScoreStr : prev.team1Score,
+          team2Score: !isT1Now ? resetScoreStr : prev.team2Score,
+          team1BattingStats: isT1Now ? resetApply.nextBattingStats : prev.team1BattingStats,
+          team2BattingStats: !isT1Now ? resetApply.nextBattingStats : prev.team2BattingStats,
+          battingStats: resetApply.nextBattingStats,
+          activeBatsman1Idx: resetApply.nextActive1,
+          activeBatsman2Idx: resetApply.nextActive2,
+          onStrikeIdx: resetApply.nextStrikeIdx,
           history: [],
           liveRecentBalls: [outcome],
         };
@@ -10755,6 +10799,36 @@ export default function App() {
       const nextBalls = prev.balls + (isLegal ? 1 : 0);
       const nextScore = prev.score + runs;
       const nextWickets = prev.wickets + (isWkt ? 1 : 0);
+
+      const dedicatedStats = isT1Now ? prev.team1BattingStats : prev.team2BattingStats;
+      const baseBattingStats = selectFresherBattingStats(prev.battingStats, dedicatedStats);
+      const batApply = applyBallToBattingStats({
+        prevStats: baseBattingStats,
+        playerList: currentList,
+        active1Cand: prev.activeBatsman1Idx,
+        active2Cand: prev.activeBatsman2Idx,
+        strikeCand: prev.onStrikeIdx,
+        runsToAdd: runsToAddForBatter,
+        isWide: isWd,
+        isNoBall: isNb,
+        isBye: isB,
+        isLegBye: isLb,
+        isWicket: isWkt,
+        wicketTypeLabel: isWkt ? 'bowled' : undefined,
+        newBallsCount: nextBalls,
+        ballsPerOver: bpo,
+      });
+
+      const bowlerRunsToAdd = (!isB && !isLb) ? runs : 0;
+      const { nextLiveBowlerStats, nextTeamBowlingStats } = applyBallToBowlingStats({
+        liveBowlerStats: prev.liveBowlerStats,
+        teamBowlingStats: isT1Now ? prev.team1BowlingStats : prev.team2BowlingStats,
+        bowlerRunsToAdd,
+        isLegalBall: isLegal,
+        isWicket: isWkt,
+        wicketType: isWkt ? 'bowled' : undefined,
+        ballsPerOver: bpo,
+      });
 
       const event: BallEvent = {
         id: Date.now().toString() + Math.random().toString(36).substring(2, 6),
@@ -10771,9 +10845,15 @@ export default function App() {
         balls: nextBalls,
         timestamp: Date.now(),
         totalBallsAtEvent: nextBalls,
+        strikerIdx: batApply.creditedStrikerIdx,
+        active1Idx: batApply.preBallActive1,
+        active2Idx: batApply.preBallActive2,
+        onStrikeIdx: batApply.preBallStrike,
+        runsOnly: runsToAddForBatter,
         type: isWkt ? 'wicket' : (isWd ? 'wide' : (isNb ? 'noball' : (runs === 0 ? 'dot' : 'run'))),
       };
 
+      const simScoreFormatted = `${nextScore}/${nextWickets} (${Math.floor(nextBalls / bpo)}.${nextBalls % bpo})`;
       const hasSecondInnSim = Boolean((prev.target && prev.target > 0) || prev.firstInningsScore || prev.firstInningsTotalScore);
       const isSimDone = hasSecondInnSim && ((prev.target && prev.target > 0 && nextScore >= prev.target) || nextWickets >= maxWkts || nextBalls >= maxBallsVal);
       return {
@@ -10785,6 +10865,17 @@ export default function App() {
         isFinished: isSimDone ? true : false,
         finishedAt: isSimDone ? (prev.finishedAt || Date.now()) : undefined,
         sectionOverride: isSimDone ? 'finished' : 'live',
+        team1Score: isT1Now ? simScoreFormatted : prev.team1Score,
+        team2Score: !isT1Now ? simScoreFormatted : prev.team2Score,
+        team1BattingStats: isT1Now ? batApply.nextBattingStats : prev.team1BattingStats,
+        team2BattingStats: !isT1Now ? batApply.nextBattingStats : prev.team2BattingStats,
+        team1BowlingStats: isT1Now ? (nextTeamBowlingStats ?? prev.team1BowlingStats) : prev.team1BowlingStats,
+        team2BowlingStats: !isT1Now ? (nextTeamBowlingStats ?? prev.team2BowlingStats) : prev.team2BowlingStats,
+        liveBowlerStats: nextLiveBowlerStats ?? prev.liveBowlerStats,
+        battingStats: batApply.nextBattingStats,
+        activeBatsman1Idx: batApply.nextActive1,
+        activeBatsman2Idx: batApply.nextActive2,
+        onStrikeIdx: batApply.nextStrikeIdx,
         history: [event, ...(prev.history || []).slice(0, 49)],
         liveRecentBalls: [...(prev.liveRecentBalls || []).slice(-36), outcome],
       };
@@ -10850,26 +10941,36 @@ export default function App() {
     }
   }, [match.score, match.maxOvers, match.targetMilestones, match.balls, match.wickets]);
 
-  const onSelectBatter = (slot: 1 | 2, currentIdx: number) => {
-    const battingStats = match.battingStats || [];
-    if (battingStats.length === 0) {
+  const onSelectBatter = (slot: 1 | 2, _currentIdx: number) => {
+    const isT2BatCur = areCricketTeamsSame(match.battingTeam || match.team1, match.team2) && !areCricketTeamsSame(match.battingTeam || match.team1, match.team1);
+    const activePoolNow = selectFresherBattingStats(match.battingStats, isT2BatCur ? match.team2BattingStats : match.team1BattingStats);
+    if (activePoolNow.length === 0) {
       toast.error(lang === 'bn' ? "দয়া করে প্রথমে প্লেয়ার লিস্ট যোগ করুন।" : "Please add player list first.");
       return;
     }
-    
+
     setMatch(prev => {
-        const stats = prev.battingStats || [];
-        const nextAvailableIdx = stats.findIndex((p, idx) => 
-            !p.isOut && idx !== prev.activeBatsman1Idx && idx !== prev.activeBatsman2Idx
-        );
-        
-        if (nextAvailableIdx === -1) {
-            toast.error(lang === 'bn' ? "আর কোনো ব্যাটসম্যান উপলব্ধ নেই!" : "No more batsmen available!");
-            return prev;
-        }
-        
-        if (slot === 1) return { ...prev, activeBatsman1Idx: nextAvailableIdx };
-        return { ...prev, activeBatsman2Idx: nextAvailableIdx };
+      const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const basePool = selectFresherBattingStats(prev.battingStats, isT2Bat ? prev.team2BattingStats : prev.team1BattingStats);
+      const stats = basePool.map(p => ({ ...p }));
+      const nextAvailableIdx = stats.findIndex((p, idx) =>
+        !p.isOut && idx !== prev.activeBatsman1Idx && idx !== prev.activeBatsman2Idx
+      );
+
+      if (nextAvailableIdx === -1) {
+        toast.error(lang === 'bn' ? "আর কোনো ব্যাটসম্যান উপলব্ধ নেই!" : "No more batsmen available!");
+        return prev;
+      }
+
+      stats[nextAvailableIdx] = { ...stats[nextAvailableIdx], yetToBat: false };
+      return {
+        ...prev,
+        battingStats: stats,
+        team1BattingStats: !isT2Bat ? stats : prev.team1BattingStats,
+        team2BattingStats: isT2Bat ? stats : prev.team2BattingStats,
+        activeBatsman1Idx: slot === 1 ? nextAvailableIdx : prev.activeBatsman1Idx,
+        activeBatsman2Idx: slot === 2 ? nextAvailableIdx : prev.activeBatsman2Idx,
+      };
     });
   };
 
@@ -10923,9 +11024,7 @@ export default function App() {
 
   const onEditPlayer = (idx: number) => {
     const isT2Bat = areCricketTeamsSame(match.battingTeam || match.team1, match.team2) && !areCricketTeamsSame(match.battingTeam || match.team1, match.team1);
-    const activePool = (match.battingStats && match.battingStats.length > 0)
-      ? match.battingStats
-      : (isT2Bat ? match.team2BattingStats : match.team1BattingStats);
+    const activePool = selectFresherBattingStats(match.battingStats, isT2Bat ? match.team2BattingStats : match.team1BattingStats);
     const fallbackList = isT2Bat ? (match.playerList2 || []) : (match.playerList1 || []);
     const player = activePool?.[idx] || (fallbackList[idx] ? {
       name: fallbackList[idx],
@@ -10946,9 +11045,7 @@ export default function App() {
     
     setMatch(prev => {
       const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
-      const baseActive = (prev.battingStats && prev.battingStats.length > 0)
-        ? prev.battingStats
-        : (isT2Bat ? (prev.team2BattingStats || []) : (prev.team1BattingStats || []));
+      const baseActive = selectFresherBattingStats(prev.battingStats, isT2Bat ? prev.team2BattingStats : prev.team1BattingStats);
       const stats = baseActive.map(p => ({ ...p }));
       const cleanEditedName = String(tempEditPlayer.name || '').replace(/\*+$/, '').trim();
       stats[editingPlayerIdx] = {
@@ -11019,9 +11116,7 @@ export default function App() {
       let currentWickets = prev.wickets;
       let currentBalls = prev.balls;
       const currentHistory = [...prev.history];
-      const baseBatArr = (prev.battingStats && prev.battingStats.length > 0)
-        ? prev.battingStats
-        : (isT2Bat ? (prev.team2BattingStats || []) : (prev.team1BattingStats || []));
+      const baseBatArr = selectFresherBattingStats(prev.battingStats, isT2Bat ? prev.team2BattingStats : prev.team1BattingStats);
       const nextBattingStats = baseBatArr.map(p => ({ ...p }));
       let nextActive1 = prev.activeBatsman1Idx;
       let nextActive2 = prev.activeBatsman2Idx;

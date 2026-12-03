@@ -4679,26 +4679,63 @@ async function parseLiveCricketUrlCore(
           }
         }
 
+        // Parse CREX sv3 compact batter stats string sv3.s (e.g. "8.14*.1.0/10.13.1.0" -> runs.balls*.fours.sixes)
+        const parseCompactSv3BatterHalves = (sVal: any): Array<{ runs?: number; balls?: number; fours?: number; sixes?: number }> => {
+          if (typeof sVal !== "string" || !sVal.trim()) return [];
+          const halves = sVal.includes("/") ? sVal.split("/") : [sVal];
+          return halves.map((half) => {
+            const cleaned = half.replace(/\*/g, "").trim();
+            const nums = cleaned.split(".").map((tok) => {
+              const digits = tok.replace(/\D/g, "");
+              return digits !== "" ? parseInt(digits, 10) : NaN;
+            });
+            if (nums.length >= 2 && !isNaN(nums[0]) && !isNaN(nums[1])) {
+              return {
+                runs: nums[0],
+                balls: nums[1],
+                fours: !isNaN(nums[2]) ? nums[2] : 0,
+                sixes: !isNaN(nums[3]) ? nums[3] : 0
+              };
+            }
+            return {};
+          });
+        };
+        const compactHalves = parseCompactSv3BatterHalves(sv3.s);
+
         // Sync live batter 1 and batter 2 stats from sv3 into activeInn.decodedBatters
-        const syncSv3Batter = (pIdRaw: any, nameFallback: any, rRaw: any, bRaw: any, f4Raw: any, s6Raw: any) => {
+        const syncSv3Batter = (pIdRaw: any, nameFallback: any, rRaw: any, bRaw: any, f4Raw: any, s6Raw: any, compactFallback?: { runs?: number; balls?: number; fours?: number; sixes?: number }) => {
           const pId = String(pIdRaw || "").replace(/^p_/, "").trim();
           if (!pId && !nameFallback) return;
           const bName = lookupPlayerName(pId) || String(nameFallback || pId).trim();
-          const rVal = parseInt(String(rRaw ?? "0").replace(/\D/g, ""), 10) || 0;
-          const bVal = parseInt(String(bRaw ?? "0").replace(/\D/g, ""), 10) || 0;
-          const f4Val = parseInt(String(f4Raw ?? "0").replace(/\D/g, ""), 10) || 0;
-          const s6Val = parseInt(String(s6Raw ?? "0").replace(/\D/g, ""), 10) || 0;
+          const hasExplicitRaw = (rRaw !== undefined && rRaw !== null && String(rRaw).trim() !== "") || (bRaw !== undefined && bRaw !== null && String(bRaw).trim() !== "");
+          const hasCompact = typeof compactFallback?.runs === "number" && typeof compactFallback?.balls === "number";
+          if (!hasExplicitRaw && !hasCompact) return;
+
+          const rawRVal = parseInt(String(rRaw ?? "").replace(/\D/g, ""), 10);
+          const rawBVal = parseInt(String(bRaw ?? "").replace(/\D/g, ""), 10);
+          const rawF4Val = parseInt(String(f4Raw ?? "").replace(/\D/g, ""), 10);
+          const rawS6Val = parseInt(String(s6Raw ?? "").replace(/\D/g, ""), 10);
+
+          const rVal = !isNaN(rawRVal) ? rawRVal : (compactFallback?.runs ?? 0);
+          const bVal = !isNaN(rawBVal) ? rawBVal : (compactFallback?.balls ?? 0);
+          const f4Val = !isNaN(rawF4Val) ? rawF4Val : (compactFallback?.fours ?? 0);
+          const s6Val = !isNaN(rawS6Val) ? rawS6Val : (compactFallback?.sixes ?? 0);
+
           const existingIdx = activeInn.decodedBatters.findIndex((x: any) => (pId && x.pId === pId) || x.name.toLowerCase() === bName.toLowerCase());
           if (existingIdx !== -1) {
             const cur = activeInn.decodedBatters[existingIdx];
-            if (!cur.isOut && (bVal >= cur.balls || rVal >= cur.runs || cur.yetToBat)) {
+            const bestRuns = Math.max(cur.runs || 0, rVal);
+            const bestBalls = Math.max(cur.balls || 0, bVal);
+            const bestFours = Math.max(cur.fours || 0, f4Val);
+            const bestSixes = Math.max(cur.sixes || 0, s6Val);
+            if (!cur.isOut && (bestBalls > (cur.balls || 0) || bestRuns > (cur.runs || 0) || cur.yetToBat)) {
               activeInn.decodedBatters[existingIdx] = {
                 ...cur,
                 name: bName,
-                runs: rVal,
-                balls: bVal,
-                fours: f4Val,
-                sixes: s6Val,
+                runs: bestRuns,
+                balls: bestBalls,
+                fours: bestFours,
+                sixes: bestSixes,
                 isOut: false,
                 yetToBat: false,
                 wicketType: "not out"
@@ -4720,10 +4757,26 @@ async function parseLiveCricketUrlCore(
         };
 
         if (sv3.p1f || sv3.player_full_name1 || sv3.pname1) {
-          syncSv3Batter(sv3.p1f, sv3.player_full_name1 || sv3.pname1, sv3.run1, sv3.ball1, sv3.four1, sv3.six1);
+          syncSv3Batter(
+            sv3.p1f,
+            sv3.player_full_name1 || sv3.pname1,
+            sv3.run1 ?? sv3.r1,
+            sv3.ball1 ?? sv3.b1,
+            sv3.four1 ?? sv3.f1,
+            sv3.six1 ?? sv3.s1,
+            compactHalves[0]
+          );
         }
         if (sv3.p2f || sv3.player_full_name2 || sv3.pname2) {
-          syncSv3Batter(sv3.p2f, sv3.player_full_name2 || sv3.pname2, sv3.run2, sv3.ball2, sv3.four2, sv3.six2);
+          syncSv3Batter(
+            sv3.p2f,
+            sv3.player_full_name2 || sv3.pname2,
+            sv3.run2 ?? sv3.r2,
+            sv3.ball2 ?? sv3.b2,
+            sv3.four2 ?? sv3.f2,
+            sv3.six2 ?? sv3.s2,
+            compactHalves[1]
+          );
         }
         activeInn.cleanStats = activeInn.decodedBatters.map(({ pId: _pId, isRawUnmappedCode: _raw, ...rest }: any) => rest);
 
@@ -4968,21 +5021,33 @@ async function parseLiveCricketUrlCore(
           }
         }
       }
-      const addSv3ActiveBatter = (pIdRaw: any, nameFallback: any, rRaw: any, bRaw: any, f4Raw: any, s6Raw: any) => {
+      const compactHalvesFallback = typeof sv3.s === "string" && sv3.s.trim()
+        ? (sv3.s.includes("/") ? sv3.s.split("/") : [sv3.s]).map((half: string) => {
+            const nums = half.replace(/\*/g, "").trim().split(".").map((t) => parseInt(t.replace(/\D/g, ""), 10));
+            return (nums.length >= 2 && !isNaN(nums[0]) && !isNaN(nums[1]))
+              ? { runs: nums[0], balls: nums[1], fours: !isNaN(nums[2]) ? nums[2] : 0, sixes: !isNaN(nums[3]) ? nums[3] : 0 }
+              : {};
+          })
+        : [];
+      const addSv3ActiveBatter = (pIdRaw: any, nameFallback: any, rRaw: any, bRaw: any, f4Raw: any, s6Raw: any, compactFallback?: { runs?: number; balls?: number; fours?: number; sixes?: number }) => {
         const pId = String(pIdRaw || "").replace(/^p_/, "").trim();
         const bName = playerMap[pId] || String(nameFallback || pId).trim();
         if (!bName || /^[A-Z0-9]{1,4}$/i.test(bName)) return;
-        const rVal = parseInt(String(rRaw ?? "0").replace(/\D/g, ""), 10) || 0;
-        const bVal = parseInt(String(bRaw ?? "0").replace(/\D/g, ""), 10) || 0;
-        const f4Val = parseInt(String(f4Raw ?? "0").replace(/\D/g, ""), 10) || 0;
-        const s6Val = parseInt(String(s6Raw ?? "0").replace(/\D/g, ""), 10) || 0;
+        const parsedR = parseInt(String(rRaw ?? "").replace(/\D/g, ""), 10);
+        const parsedB = parseInt(String(bRaw ?? "").replace(/\D/g, ""), 10);
+        const parsed4 = parseInt(String(f4Raw ?? "").replace(/\D/g, ""), 10);
+        const parsed6 = parseInt(String(s6Raw ?? "").replace(/\D/g, ""), 10);
+        const rVal = !isNaN(parsedR) ? parsedR : (compactFallback?.runs ?? 0);
+        const bVal = !isNaN(parsedB) ? parsedB : (compactFallback?.balls ?? 0);
+        const f4Val = !isNaN(parsed4) ? parsed4 : (compactFallback?.fours ?? 0);
+        const s6Val = !isNaN(parsed6) ? parsed6 : (compactFallback?.sixes ?? 0);
         batsmen.push({ name: bName, runs: rVal, balls: bVal, fours: f4Val, sixes: s6Val, isOut: false });
       };
       if (sv3.p1f || sv3.player_full_name1 || sv3.pname1) {
-        addSv3ActiveBatter(sv3.p1f, sv3.player_full_name1 || sv3.pname1, sv3.run1, sv3.ball1, sv3.four1, sv3.six1);
+        addSv3ActiveBatter(sv3.p1f, sv3.player_full_name1 || sv3.pname1, sv3.run1 ?? sv3.r1, sv3.ball1 ?? sv3.b1, sv3.four1 ?? sv3.f1, sv3.six1 ?? sv3.s1, compactHalvesFallback[0]);
       }
       if (sv3.p2f || sv3.player_full_name2 || sv3.pname2) {
-        addSv3ActiveBatter(sv3.p2f, sv3.player_full_name2 || sv3.pname2, sv3.run2, sv3.ball2, sv3.four2, sv3.six2);
+        addSv3ActiveBatter(sv3.p2f, sv3.player_full_name2 || sv3.pname2, sv3.run2 ?? sv3.r2, sv3.ball2 ?? sv3.b2, sv3.four2 ?? sv3.f2, sv3.six2 ?? sv3.s2, compactHalvesFallback[1]);
       }
       if ((sv3.bowler_full_name || sv3.bname) && typeof sv3.bwr === "string" && sv3.bwr.includes("-")) {
         const bwName = String(sv3.bowler_full_name || sv3.bname).trim();

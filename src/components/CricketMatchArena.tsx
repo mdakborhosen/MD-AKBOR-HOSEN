@@ -33,6 +33,11 @@ import { PerformanceSummaryChart } from './PerformanceSummaryChart';
 import { WicketAnalysisModal } from './WicketAnalysisModal';
 import { WinProbabilityBar } from './WinProbabilityBar';
 import { cn } from '@/lib/utils';
+import {
+  isUnmappedPlayerCode,
+  selectFresherBattingStats,
+  resolveActiveBatterIndices
+} from '../utils/batterStatsSync';
 
 interface CricketMatchArenaProps {
   match: MatchState;
@@ -264,21 +269,25 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   };
 
   // Build player stats list for Team 1 and Team 2 (strictly separated per team so scores never mix)
-  const isUnmappedShortCode = (p: PlayerStats) =>
-    Boolean(p.yetToBat && p.runs === 0 && p.balls === 0 && /^[A-Z0-9]{1,4}$/i.test((p.name || '').trim()));
+  const isUnmappedShortCode = (p: PlayerStats) => isUnmappedPlayerCode(p);
 
   const getTeamPlayersStats = (teamNum: 1 | 2): { players: PlayerStats[]; isCurrentlyBatting: boolean } => {
     const isTeamBatting = teamNum === 1 ? !isT2Batting : isT2Batting;
-    const dedicatedStats = (teamNum === 1 ? match.team1BattingStats : match.team2BattingStats)?.filter(p => !isUnmappedShortCode(p));
+    const rawDedicatedStats = teamNum === 1 ? match.team1BattingStats : match.team2BattingStats;
+    const chosenBaseStats = isTeamBatting
+      ? selectFresherBattingStats(match.battingStats, rawDedicatedStats)
+      : (Array.isArray(rawDedicatedStats) ? rawDedicatedStats : []);
+    const hasMeaningfulChosen = chosenBaseStats.some(p => !isUnmappedShortCode(p));
     const rawList = (teamNum === 1 ? (match.playerList1 || []) : (match.playerList2 || [])).filter(
       n => n && !/^[A-Z0-9]{1,4}$/i.test(n.trim())
     );
     const teamLabel = teamNum === 1 ? cleanT1 : cleanT2;
 
-    if (Array.isArray(dedicatedStats) && dedicatedStats.length > 0) {
-      if (rawList.length > dedicatedStats.length) {
+    if (hasMeaningfulChosen) {
+      const validCount = chosenBaseStats.filter(p => !isUnmappedShortCode(p)).length;
+      if (rawList.length > validCount) {
         const extra = rawList
-          .filter(n => !dedicatedStats.some(d => d.name.toLowerCase() === n.toLowerCase()))
+          .filter(n => !chosenBaseStats.some(d => !isUnmappedShortCode(d) && d.name.toLowerCase() === n.toLowerCase()))
           .map(name => ({
             name,
             runs: 0,
@@ -289,24 +298,14 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
             yetToBat: true
           }));
         return {
-          players: [...dedicatedStats, ...extra],
+          players: [...chosenBaseStats, ...extra],
           isCurrentlyBatting: isTeamBatting
         };
       }
       return {
-        players: dedicatedStats,
+        players: chosenBaseStats,
         isCurrentlyBatting: isTeamBatting
       };
-    }
-
-    if (isTeamBatting && Array.isArray(match.battingStats) && match.battingStats.length > 0) {
-      const cleanedBatting = match.battingStats.filter(p => !isUnmappedShortCode(p));
-      if (cleanedBatting.length > 0) {
-        return {
-          players: cleanedBatting,
-          isCurrentlyBatting: true
-        };
-      }
     }
 
     if (rawList.length > 0) {
@@ -449,22 +448,29 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
       existingList.push(rawName);
 
       const isThisTeamBatting = (teamNum === 1 && !isT2Batting) || (teamNum === 2 && isT2Batting);
-      const nextBattingStats = [...(prev.battingStats || [])];
-      if (isThisTeamBatting) {
-        nextBattingStats.push({
+      const rawDedicated = teamNum === 1 ? prev.team1BattingStats : prev.team2BattingStats;
+      const baseTeamStats = isThisTeamBatting
+        ? selectFresherBattingStats(prev.battingStats, rawDedicated)
+        : (Array.isArray(rawDedicated) ? rawDedicated : []);
+      const nextTeamStats = [
+        ...baseTeamStats.map(p => ({ ...p })),
+        {
           name: rawName,
           runs: 0,
           balls: 0,
           fours: 0,
           sixes: 0,
-          isOut: false
-        });
-      }
+          isOut: false,
+          yetToBat: true
+        }
+      ];
 
       return {
         ...prev,
         [listKey]: existingList,
-        battingStats: isThisTeamBatting ? nextBattingStats : prev.battingStats
+        team1BattingStats: teamNum === 1 ? nextTeamStats : prev.team1BattingStats,
+        team2BattingStats: teamNum === 2 ? nextTeamStats : prev.team2BattingStats,
+        battingStats: isThisTeamBatting ? nextTeamStats : prev.battingStats
       };
     });
 
@@ -477,9 +483,13 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const handleQuickPlayerRun = (teamNum: 1 | 2, playerIdx: number, addRuns: number) => {
     onUpdateMatch((prev) => {
       const isThisTeamBatting = (teamNum === 1 && !isT2Batting) || (teamNum === 2 && isT2Batting);
-      const sourceStats = isThisTeamBatting && prev.battingStats && prev.battingStats.length > 0
-        ? prev.battingStats
-        : (teamNum === 1 ? (prev.team1BattingStats || team1Data.players) : (prev.team2BattingStats || team2Data.players));
+      const dedicatedStats = teamNum === 1 ? prev.team1BattingStats : prev.team2BattingStats;
+      const fresherStats = isThisTeamBatting
+        ? selectFresherBattingStats(prev.battingStats, dedicatedStats)
+        : (Array.isArray(dedicatedStats) ? dedicatedStats : []);
+      const sourceStats = fresherStats.length > 0
+        ? fresherStats
+        : (teamNum === 1 ? team1Data.players : team2Data.players);
       const baseStats = sourceStats.map(p => ({ ...p }));
 
       const targetPlayer = baseStats[playerIdx];
@@ -506,9 +516,13 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const handleTogglePlayerOut = (teamNum: 1 | 2, playerIdx: number) => {
     onUpdateMatch((prev) => {
       const isThisTeamBatting = (teamNum === 1 && !isT2Batting) || (teamNum === 2 && isT2Batting);
-      const sourceStats = isThisTeamBatting && prev.battingStats && prev.battingStats.length > 0
-        ? prev.battingStats
-        : (teamNum === 1 ? (prev.team1BattingStats || team1Data.players) : (prev.team2BattingStats || team2Data.players));
+      const dedicatedStats = teamNum === 1 ? prev.team1BattingStats : prev.team2BattingStats;
+      const fresherStats = isThisTeamBatting
+        ? selectFresherBattingStats(prev.battingStats, dedicatedStats)
+        : (Array.isArray(dedicatedStats) ? dedicatedStats : []);
+      const sourceStats = fresherStats.length > 0
+        ? fresherStats
+        : (teamNum === 1 ? team1Data.players : team2Data.players);
       const baseStats = sourceStats.map(p => ({ ...p }));
 
       const targetPlayer = baseStats[playerIdx];
@@ -535,30 +549,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     const teamDisplayScore = teamNum === 1 ? team1DisplayScore : team2DisplayScore;
     const isYetToBat = teamNum === 1 ? isTeam1YetToBat : isTeam2YetToBat;
 
-    const notOutIndices = players
-      .map((p, idx) => (!p.isOut && !p.yetToBat && (p.balls > 0 || p.runs > 0 || p.wicketType === 'not out') ? idx : -1))
-      .filter(idx => idx !== -1);
-    const panelActive1Idx =
-      !isFinished &&
-      isCurrentlyBatting &&
-      typeof active1Idx === 'number' &&
-      players[active1Idx] &&
-      !players[active1Idx].isOut &&
-      !players[active1Idx].yetToBat
-        ? active1Idx
-        : (!isFinished && isCurrentlyBatting ? (notOutIndices[0] ?? players.findIndex(p => !p.isOut)) : undefined);
-    const panelActive2Idx =
-      !isFinished &&
-      isCurrentlyBatting &&
-      typeof active2Idx === 'number' &&
-      active2Idx !== panelActive1Idx &&
-      players[active2Idx] &&
-      !players[active2Idx].isOut &&
-      !players[active2Idx].yetToBat
-        ? active2Idx
-        : (!isFinished && isCurrentlyBatting
-            ? (notOutIndices.find(i => i !== panelActive1Idx) ?? players.findIndex((p, i) => !p.isOut && i !== panelActive1Idx))
-            : undefined);
+    const panelResolved = !isFinished && isCurrentlyBatting
+      ? resolveActiveBatterIndices(players, active1Idx, active2Idx)
+      : { active1Idx: null, active2Idx: null };
+    const panelActive1Idx = panelResolved.active1Idx ?? undefined;
+    const panelActive2Idx = panelResolved.active2Idx ?? undefined;
 
     const safePanelActive1Idx = typeof panelActive1Idx === 'number' && panelActive1Idx >= 0 ? panelActive1Idx : undefined;
     const safePanelActive2Idx = typeof panelActive2Idx === 'number' && panelActive2Idx >= 0 ? panelActive2Idx : undefined;
@@ -722,6 +717,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
             </thead>
             <tbody className="divide-y divide-white/5 text-xs">
               {players.map((p, idx) => {
+                if (isUnmappedShortCode(p)) return null;
+                const visibleOrder = players.slice(0, idx).filter(x => !isUnmappedShortCode(x)).length + 1;
                 const pKey = `team-${teamNum}-p-${idx}`;
                 const isRowExpanded = expandedPlayerKey === pKey;
                 const isActiveB1 = isCurrentlyBatting && !isFinished && idx === safePanelActive1Idx && !p.isOut && !p.yetToBat;
@@ -745,7 +742,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                       <td className="py-2.5 pl-3 pr-2 font-bold">
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-[9px] font-mono text-slate-500 w-3.5 shrink-0">{idx + 1}.</span>
+                            <span className="text-[9px] font-mono text-slate-500 w-3.5 shrink-0">{visibleOrder}.</span>
                             <span className="truncate">{String(p.name || '').replace(/\*+$/, '').trim()}</span>
                             {onOpenPlayerProfile && (
                               <button
@@ -1119,31 +1116,16 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const activeBattingTeamData = isT2Batting ? team2Data : team1Data;
   const activeBowlingTeamBowlers = isT2Batting ? team2Bowlers : team1Bowlers;
   const activeBattingPlayers = activeBattingTeamData.players;
-  const activeNotOutIndices = activeBattingPlayers
-    .map((p, idx) => (!p.isOut && !p.yetToBat && (p.balls > 0 || p.runs > 0 || p.wicketType === 'not out') ? idx : -1))
-    .filter(idx => idx !== -1);
-
-  const resolvedB1Idx =
-    typeof active1Idx === 'number' &&
-    activeBattingPlayers[active1Idx] &&
-    !activeBattingPlayers[active1Idx].isOut &&
-    !activeBattingPlayers[active1Idx].yetToBat
-      ? active1Idx
-      : (activeNotOutIndices[0] ?? Math.max(0, activeBattingPlayers.findIndex(p => !p.isOut)));
-
-  const resolvedB2Idx =
-    typeof active2Idx === 'number' &&
-    active2Idx !== resolvedB1Idx &&
-    activeBattingPlayers[active2Idx] &&
-    !activeBattingPlayers[active2Idx].isOut &&
-    !activeBattingPlayers[active2Idx].yetToBat
-      ? active2Idx
-      : (activeNotOutIndices.find(i => i !== resolvedB1Idx) ??
-          activeBattingPlayers.findIndex((p, i) => !p.isOut && i !== resolvedB1Idx));
-
-  const safeB2Idx = resolvedB2Idx >= 0 && resolvedB2Idx !== resolvedB1Idx
-    ? resolvedB2Idx
-    : (activeBattingPlayers.length > 1 ? (resolvedB1Idx === 0 ? 1 : 0) : resolvedB1Idx);
+  const { active1Idx: cardResolved1, active2Idx: cardResolved2 } = resolveActiveBatterIndices(
+    activeBattingPlayers,
+    active1Idx,
+    active2Idx
+  );
+  const resolvedB1Idx = cardResolved1 ?? 0;
+  const safeB2Idx =
+    cardResolved2 !== null && cardResolved2 !== resolvedB1Idx
+      ? cardResolved2
+      : (activeBattingPlayers.length > 1 ? (resolvedB1Idx === 0 ? 1 : 0) : resolvedB1Idx);
 
   const strikerIdx = onStrikeIdx === 1 ? safeB2Idx : resolvedB1Idx;
   const nonStrikerIdx = onStrikeIdx === 1 ? resolvedB1Idx : safeB2Idx;

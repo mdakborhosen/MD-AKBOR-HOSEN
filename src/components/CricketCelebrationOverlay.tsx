@@ -558,9 +558,17 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
 
     const renderFrame = (now: number) => {
       const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const w = Math.max(240, rect.width || 320);
-      const h = Math.max(150, rect.height || 180);
+      const rawDpr =
+        typeof window.devicePixelRatio === 'number' &&
+        Number.isFinite(window.devicePixelRatio) &&
+        window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      const dpr = Math.min(rawDpr, 2);
+      const rectW = Number.isFinite(rect.width) && rect.width > 0 ? rect.width : 320;
+      const rectH = Number.isFinite(rect.height) && rect.height > 0 ? rect.height : 180;
+      const w = Math.max(240, rectW);
+      const h = Math.max(150, rectH);
 
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
         canvas.width = Math.round(w * dpr);
@@ -570,12 +578,15 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      const elapsed = (now - startTime) / 1000;
+      const safeNow = typeof now === 'number' && Number.isFinite(now) ? now : performance.now();
+      const rawElapsed = Number.isFinite(safeNow - startTime) ? (safeNow - startTime) / 1000 : 0;
+      const elapsed = Math.max(0, rawElapsed);
       const loopDur = type === 'hat_trick' || type === 'five_wickets' || type === 'ten_wickets' || type === 'milestone_runs' ? 3.8 : 2.6;
-      const p = (elapsed % loopDur) / loopDur;
+      const p = loopDur > 0 ? Math.max(0, Math.min(0.999999, (elapsed % loopDur) / loopDur)) : 0;
 
       // 1. Stadium turf / night sky gradient backdrop
-      const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.35, 10, w * 0.5, h * 0.5, w * 0.72);
+      const bgRadius = Math.max(20, w * 0.72);
+      const bgGrad = ctx.createRadialGradient(w * 0.5, h * 0.35, 10, w * 0.5, h * 0.5, bgRadius);
       if (type === 'four') {
         bgGrad.addColorStop(0, '#064e3b');
         bgGrad.addColorStop(0.65, '#022c22');
@@ -599,6 +610,7 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
       // Broadcast stadium floodlight sweep beams
       for (let b = 0; b < 3; b++) {
         const beamX = w * (0.2 + b * 0.3) + Math.sin(elapsed * 1.4 + b * 2) * 26;
+        if (!Number.isFinite(beamX)) continue;
         const beamGrad = ctx.createLinearGradient(beamX, 0, w * 0.5, h);
         beamGrad.addColorStop(0, 'rgba(255,255,255,0.12)');
         beamGrad.addColorStop(1, 'rgba(255,255,255,0)');
@@ -648,26 +660,33 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
         ctx.stroke();
 
         // Racing ball to boundary
-        const tBall = Math.min(1, p / 0.62);
-        const bx = w * 0.22 + (w * 0.86 - w * 0.22) * Math.pow(tBall, 0.85);
+        const tBall = Math.max(0, Math.min(1, p / 0.62));
+        const powT = tBall > 0 ? Math.pow(tBall, 0.85) : 0;
+        const bx = w * 0.22 + (w * 0.86 - w * 0.22) * powT;
         const by = h * 0.72 + (h * 0.36 - h * 0.72) * tBall + Math.sin(tBall * Math.PI * 3) * (1 - tBall) * 8;
 
         // Glowing trail
-        const trailGrad = ctx.createLinearGradient(w * 0.22, h * 0.72, bx, by);
-        trailGrad.addColorStop(0, 'rgba(16,185,129,0)');
-        trailGrad.addColorStop(1, 'rgba(52,211,153,0.9)');
-        ctx.strokeStyle = trailGrad;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(w * 0.22, h * 0.72);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
+        if (Number.isFinite(bx) && Number.isFinite(by) && Number.isFinite(w) && Number.isFinite(h)) {
+          if (tBall > 0.001) {
+            const x0 = w * 0.22;
+            const y0 = h * 0.72;
+            const trailGrad = ctx.createLinearGradient(x0, y0, bx, by);
+            trailGrad.addColorStop(0, 'rgba(16,185,129,0)');
+            trailGrad.addColorStop(1, 'rgba(52,211,153,0.9)');
+            ctx.strokeStyle = trailGrad;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(bx, by);
+            ctx.stroke();
+          }
 
-        // Cricket ball
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
-        ctx.fill();
+          // Cricket ball
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         if (p >= 0.58 && !burstFired1) {
           burstFired1 = true;
@@ -676,7 +695,7 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
         if (p < 0.2) burstFired1 = false;
       } else if (type === 'six') {
         // Lofted parabolic rocket arc over the stadium rope
-        const tArc = Math.min(1, p / 0.65);
+        const tArc = Math.max(0, Math.min(1, p / 0.65));
         const startX = w * 0.16;
         const startY = h * 0.78;
         const ctrlX = w * 0.52;
@@ -752,7 +771,7 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
         ctx.restore();
 
         // Fast incoming ball along pitch
-        const ballProg = Math.min(1, p / strikeMoment);
+        const ballProg = strikeMoment > 0 ? Math.max(0, Math.min(1, p / strikeMoment)) : 1;
         const bx = w * 0.15 + (sx - w * 0.15) * ballProg;
         const by = h * 0.44 + (sy - 18 - h * 0.44) * ballProg;
         if (p <= strikeMoment + 0.08) {
@@ -774,7 +793,7 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
           ctx.strokeStyle = 'rgba(239,68,68,0.85)';
           ctx.lineWidth = 1.6;
           ctx.beginPath();
-          ctx.arc(sx, sy - 18, 12 + Math.sin(elapsed * 8) * 3, 0, Math.PI * 2);
+          ctx.arc(sx, sy - 18, Math.max(1, 12 + Math.sin(elapsed * 8) * 3), 0, Math.PI * 2);
           ctx.stroke();
         }
 
@@ -865,10 +884,10 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
           particles.splice(i, 1);
           continue;
         }
-        ctx.globalAlpha = Math.max(0, pt.alpha);
+        ctx.globalAlpha = Math.max(0, Math.min(1, pt.alpha));
         ctx.fillStyle = pt.color;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, Math.max(0.5, pt.size), 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.globalAlpha = 1;

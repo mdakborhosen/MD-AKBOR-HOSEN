@@ -978,14 +978,14 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
                 )}
 
                 {/* Fall of Wickets Section */}
-                {isViewingActiveBattingTeam && match.history.some(e => e.isWicket) && (
+                {isViewingActiveBattingTeam && Array.isArray(match.history) && match.history.some(e => e.isWicket) && (
                   <div className="mx-4 mt-6 mb-4">
                     <div className="flex items-center gap-2 mb-3">
                       <TrendingDown size={14} className="text-red-500" />
                       <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">{t.fallOfWickets}</span>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {[...match.history]
+                      {[...(match.history || [])]
                         .reverse()
                         .filter(e => e.isWicket)
                         .map((e, idx) => (
@@ -5043,13 +5043,11 @@ export default function App() {
   // Main screen active match
   const match = useMemo(() => {
     const selectedMatch = matches.find(m => m.id === currentMatchId);
-    if (selectedMatch) return selectedMatch;
-
-    if (displayableMatches.length > 0) {
-      return displayableMatches[0];
-    }
-
-    return matches[0] || createNewMatch("Match 1");
+    const raw =
+      selectedMatch ||
+      (displayableMatches.length > 0 ? displayableMatches[0] : (matches[0] || createNewMatch("Match 1")));
+    if (Array.isArray(raw.history)) return raw;
+    return { ...raw, history: [] };
   }, [matches, displayableMatches, currentMatchId]);
 
   // Keep currentMatchId valid if matches change or match is deleted
@@ -8298,7 +8296,7 @@ export default function App() {
         isFinished: isMatchDoneNow ? true : false,
         finishedAt: isMatchDoneNow ? (prev.finishedAt || Date.now()) : undefined,
         sectionOverride: isMatchDoneNow ? 'finished' : 'live',
-        history: [bulkEvent, ...prev.history]
+        history: [bulkEvent, ...(prev.history || [])]
       };
     });
 
@@ -9024,7 +9022,7 @@ export default function App() {
   }, [match.score, match.balls, ballsPerOver]);
 
   const totalDotsBowled = useMemo(() => {
-    return match.history.filter(b => !b.isExtra && b.runs === 0).length;
+    return (match.history || []).filter(b => !b.isExtra && b.runs === 0).length;
   }, [match.history]);
 
   const currentMatchBalls = useMemo(() => match.balls, [match.balls]);
@@ -9038,7 +9036,7 @@ export default function App() {
     }
     const events: BallEvent[] = [];
     
-    for (const event of match.history) {
+    for (const event of (match.history || [])) {
       if (event.totalBallsAtEvent > currentOverStartBallCount && event.totalBallsAtEvent <= currentOverStartBallCount + ballsPerOver) {
         events.push(event);
       } else if (event.totalBallsAtEvent === currentOverStartBallCount && event.isExtra) {
@@ -9063,7 +9061,7 @@ export default function App() {
     let runs = 0;
     let ballsCounted = 0;
     
-    for (const event of match.history) {
+    for (const event of (match.history || [])) {
       const isReBowledExtra = event.type === 'wide' || event.type === 'noball';
       if (!isReBowledExtra) {
         ballsCounted++;
@@ -9085,7 +9083,7 @@ export default function App() {
   const getScoreAtBall = useCallback((ballCount: number) => {
     if (ballCount >= match.balls) return match.score;
     // Calculate runs scored AFTER ballCount to derive score at ballCount relative to current
-    const runsAfterLimit = match.history
+    const runsAfterLimit = (match.history || [])
       .filter(event => event.totalBallsAtEvent > ballCount)
       .reduce((sum, event) => sum + event.runs, 0);
     return Math.max(0, match.score - runsAfterLimit);
@@ -9093,7 +9091,7 @@ export default function App() {
 
   const getWicketsAtBall = useCallback((ballCount: number) => {
     if (ballCount >= match.balls) return match.wickets;
-    const wicketsAfterLimit = match.history
+    const wicketsAfterLimit = (match.history || [])
       .filter(event => event.totalBallsAtEvent > ballCount && event.isWicket)
       .length;
     return Math.max(0, match.wickets - wicketsAfterLimit);
@@ -9115,8 +9113,9 @@ export default function App() {
       }
 
       // 2. Prefer history to find the EARLIEST win
-      for (let i = match.history.length - 1; i >= 0; i--) {
-        const h = match.history[i];
+      const histArr = match.history || [];
+      for (let i = histArr.length - 1; i >= 0; i--) {
+        const h = histArr[i];
         if (h.score >= effectiveRuns && h.balls <= (milestone.over * ballsPerOver)) {
           completionBall = h.balls;
           status = 'win';
@@ -9139,8 +9138,9 @@ export default function App() {
         completionBall = match.balls;
       }
 
-      for (let i = match.history.length - 1; i >= 0; i--) {
-        const h = match.history[i];
+      const histArr = match.history || [];
+      for (let i = histArr.length - 1; i >= 0; i--) {
+        const h = histArr[i];
         if (h.score > milestone.runs && h.balls <= (milestone.over * ballsPerOver)) {
           completionBall = h.balls;
           status = 'loss';
@@ -9757,11 +9757,12 @@ export default function App() {
   }, [targetRemaining, ballsRemaining]);
 
   const isFreeHit = useMemo(() => {
-    if (match.history.length === 0) return false;
+    const histArr = match.history || [];
+    if (histArr.length === 0) return false;
     // Walk back through history to determine if current ball is a free hit
     // Any noball makes the NEXT delivery a free hit.
     // Wides carry over the existing free hit status.
-    for (const event of match.history) {
+    for (const event of histArr) {
       if (event.type === 'noball') return true;
       if (event.type === 'wide') continue;
       return false; // Legal ball (dot, run, wicket) ends free hit
@@ -10571,7 +10572,7 @@ export default function App() {
         onStrikeIdx: preBallStrike,
         runsOnly: runs,
       };
-      const newHistory = [recordedEvent, ...prev.history];
+      const newHistory = [recordedEvent, ...(prev.history || [])];
 
       const bowlerRunsToAdd = (!isBye && !isLegBye) ? totalRuns : 0;
       const { nextLiveBowlerStats, nextTeamBowlingStats } = applyBallToBowlingStats({
@@ -11113,7 +11114,7 @@ export default function App() {
     setMatch(prev => ({
       ...prev,
       score: prev.score + penaltyAmount,
-      history: [newEvent, ...prev.history]
+      history: [newEvent, ...(prev.history || [])]
     }));
     
     toast.success(`${t.penaltyRun}: +${penaltyAmount}`);
@@ -11122,12 +11123,13 @@ export default function App() {
   };
 
   const undoLast = (countParam: any = 1) => {
-    if (match.history.length === 0) return;
+    const curMatchHistory = match.history || [];
+    if (curMatchHistory.length === 0) return;
     dismissCelebration();
     
     // If countParam is an event (from onClick={undoLast}), default to 1
     const count = typeof countParam === 'number' ? countParam : 1;
-    const actualCount = Math.min(count, match.history.length);
+    const actualCount = Math.min(count, curMatchHistory.length);
     
     setMatch(prev => {
       const bpo = prev.format === '100' ? 5 : 6;
@@ -11135,7 +11137,7 @@ export default function App() {
       let currentScore = prev.score;
       let currentWickets = prev.wickets;
       let currentBalls = prev.balls;
-      const currentHistory = [...prev.history];
+      const currentHistory = [...(prev.history || [])];
       const baseBatArr = selectFresherBattingStats(prev.battingStats, isT2Bat ? prev.team2BattingStats : prev.team1BattingStats);
       const nextBattingStats = baseBatArr.map(p => ({ ...p }));
       let nextActive1 = prev.activeBatsman1Idx;
@@ -18211,14 +18213,14 @@ export default function App() {
                           <div className="p-3 space-y-2">
                             <div className="flex items-center justify-between">
                               <h3 className="text-xs font-black uppercase text-slate-500 tracking-widest">{t.history}</h3>
-                              <span className="text-[10px] text-slate-400 font-bold">{match.history.length} {t.balls}</span>
+                              <span className="text-[10px] text-slate-400 font-bold">{(match.history || []).length} {t.balls}</span>
                             </div>
                             <ScrollArea className="h-40 md:h-60 w-full">
                               <div className="space-y-1 pr-3">
-                                {match.history.length === 0 ? (
+                                {(match.history || []).length === 0 ? (
                                   <div className="text-center py-8 text-slate-400 text-xs italic">{t.awaiting}</div>
                                 ) : (
-                                  match.history.map((event, idx) => {
+                                  (match.history || []).map((event, idx) => {
                                     const isReBowledExtra = event.type === 'wide' || event.type === 'noball';
                                     const isBulk = event.type === 'bulk_over';
                                     const eventOvers = Math.floor((event.totalBallsAtEvent - (isReBowledExtra || isBulk ? 0 : 1)) / ballsPerOver);

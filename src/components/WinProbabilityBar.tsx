@@ -227,7 +227,7 @@ export const WinProbabilityBar: React.FC<WinProbabilityBarProps> = ({ match, lan
         </div>
 
         <div className="h-5 w-full rounded-full overflow-hidden bg-slate-900 border border-slate-800">
-          <ResponsiveContainer width="100%" height="100%">
+          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
             <BarChart
               data={stackedData}
               layout="vertical"
@@ -251,7 +251,7 @@ export const WinProbabilityBar: React.FC<WinProbabilityBarProps> = ({ match, lan
             <span className="font-mono text-emerald-400">50% Base</span>
           </div>
           <div className="h-24 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <AreaChart data={ebbFlowSeries} margin={{ top: 4, right: 6, left: -24, bottom: 0 }}>
                 <defs>
                   <linearGradient id="winProbGrad" x1="0" y1="0" x2="0" y2="1">

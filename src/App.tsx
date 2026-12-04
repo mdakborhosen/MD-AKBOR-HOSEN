@@ -143,7 +143,7 @@ import { Betjili365Tab, BetjiliFeedEvent } from './components/Betjili365Tab';
 import { PerformanceSummaryChart } from './components/PerformanceSummaryChart';
 import { WinProbabilityBar } from './components/WinProbabilityBar';
 import { PlayerProfileModal } from './components/PlayerProfileModal';
-import { CricketCelebrationOverlay, CelebrationState, detectCricketCelebration } from './components/CricketCelebrationOverlay';
+import { CricketCelebrationOverlay, CelebrationState, detectCricketCelebration, detectFootballCelebration } from './components/CricketCelebrationOverlay';
 import { DlsCalculatorModal } from './components/DlsCalculatorModal';
 import { TournamentPointsModal } from './components/TournamentPointsModal';
 import { announceCricketBallEvent, requestMatchNotificationPermission } from './lib/voiceCommentary';
@@ -166,7 +166,9 @@ import {
   normalizePlayerNameKey,
   applyBallToBattingStats,
   applyBallToBowlingStats,
-  reconcileRecentOversWithBallCount
+  reconcileRecentOversWithBallCount,
+  isRawUnmappedCodeString,
+  mergeBattingStatsListsMonotonic
 } from './utils/batterStatsSync';
 import { 
   MatchCountdownHero, 
@@ -627,12 +629,12 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
   }, [match.id, isT2BattingNow]);
 
   const isUnmappedShortCode = (p: PlayerStats) =>
-    Boolean(p.yetToBat && p.runs === 0 && p.balls === 0 && /^[A-Z0-9]{1,4}$/i.test((p.name || '').trim()));
+    Boolean(p.yetToBat && p.runs === 0 && p.balls === 0 && isRawUnmappedCodeString(p.name));
 
   const getTeamScorecardRows = (teamSlot: 'team1' | 'team2'): PlayerStats[] => {
     const dedicated = (teamSlot === 'team1' ? match.team1BattingStats : match.team2BattingStats)?.filter(p => !isUnmappedShortCode(p));
     const pList = (teamSlot === 'team1' ? (match.playerList1 || []) : (match.playerList2 || [])).filter(
-      n => n && !/^[A-Z0-9]{1,4}$/i.test(n.trim())
+      n => n && !isRawUnmappedCodeString(n)
     );
     const isThisTeamBatting = (teamSlot === 'team1' && !isT2BattingNow) || (teamSlot === 'team2' && isT2BattingNow);
 
@@ -689,7 +691,7 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
 
   const displayedBowlingStats = (() => {
     const rawList = ((selectedTeamTab === 'team1' ? match.team1BowlingStats : match.team2BowlingStats) || [])
-      .filter(b => b && b.name && !/^[A-Z0-9]{1,4}$/i.test(b.name.trim()))
+      .filter(b => b && b.name && !isRawUnmappedCodeString(b.name))
       .map(bw => normalizeBowlerRecord(bw, bpo));
     return (
       mergeBowlingStatsLists(
@@ -1673,6 +1675,8 @@ export default function App() {
   activeSubPageRef.current = activeSubPage;
 
   const [pageHistory, setPageHistory] = useState<AppSubPageId[]>([]);
+  const pageHistoryRef = useRef<AppSubPageId[]>(pageHistory);
+  pageHistoryRef.current = pageHistory;
 
   const getSubPageTitle = useCallback((pageId: AppSubPageId): string => {
     const titlesBn: Record<AppSubPageId, string> = {
@@ -1734,25 +1738,29 @@ export default function App() {
       setIsUnifiedMenuOpen(false);
       return;
     }
-    setPageHistory(prev => [...prev.slice(-19), prevPage]);
+    const nextHistory = [...pageHistoryRef.current.slice(-19), prevPage];
+    pageHistoryRef.current = nextHistory;
+    setPageHistory(nextHistory);
     activeSubPageRef.current = nextPage;
     setActiveSubPage(nextPage);
     setIsUnifiedMenuOpen(false);
   }, []);
 
   const handleGoBackSubPage = useCallback(() => {
-    setPageHistory(prev => {
-      if (prev.length === 0) {
-        activeSubPageRef.current = 'scorer';
-        setActiveSubPage('scorer');
-        return [];
-      }
-      const nextStack = [...prev];
+    const prevHistory = pageHistoryRef.current;
+    if (prevHistory.length === 0) {
+      pageHistoryRef.current = [];
+      setPageHistory([]);
+      activeSubPageRef.current = 'scorer';
+      setActiveSubPage('scorer');
+    } else {
+      const nextStack = [...prevHistory];
       const target = nextStack.pop() || 'scorer';
+      pageHistoryRef.current = nextStack;
+      setPageHistory(nextStack);
       activeSubPageRef.current = target;
       setActiveSubPage(target);
-      return nextStack;
-    });
+    }
     setIsUnifiedMenuOpen(false);
   }, []);
 
@@ -2137,7 +2145,8 @@ export default function App() {
           sport: tab.sport || (item.domain.includes('crex') ? 'cricket' : 'football')
         })
       });
-      if (res.ok) {
+      const previewCt = res.headers.get('content-type') || '';
+      if (res.ok && previewCt.includes('application/json')) {
         const json = await res.json();
         if (json && json.success && json.data) {
           setLinkPreviewDataMap(prev => ({
@@ -2146,6 +2155,20 @@ export default function App() {
           }));
           return;
         }
+      }
+      const fallbackSportForDirect = tab.sport || (item.domain.includes('crex') ? 'cricket' : 'football');
+      const directPreviewData = await fetchLiveMatchDirectClient(
+        item.directUrl || item.url,
+        tab.team1,
+        tab.team2,
+        fallbackSportForDirect as any
+      ).catch(() => null);
+      if (directPreviewData) {
+        setLinkPreviewDataMap(prev => ({
+          ...prev,
+          [key]: { loading: false, liveData: directPreviewData }
+        }));
+        return;
       }
       const fallbackSport = tab.sport || (item.domain.includes('crex') ? 'cricket' : 'football');
       setLinkPreviewDataMap(prev => ({
@@ -2917,8 +2940,8 @@ export default function App() {
             { name: "Daniel Sams", wickets: 1, runs: 27, overs: "2.0", maidens: 0, economy: "13.50" },
             { name: "Abdul Toppin", wickets: 0, runs: 49, overs: "2.0", maidens: 0, economy: "24.50" }
           ];
-          const hasUnmappedT1 = (nextM.team1BattingStats || []).some(p => /^[A-Z0-9]{1,4}$/i.test((p.name || '').trim()));
-          const hasUnmappedT2 = (nextM.team2BattingStats || []).some(p => /^[A-Z0-9]{1,4}$/i.test((p.name || '').trim()));
+          const hasUnmappedT1 = (nextM.team1BattingStats || []).some(p => isRawUnmappedCodeString(p.name));
+          const hasUnmappedT2 = (nextM.team2BattingStats || []).some(p => isRawUnmappedCodeString(p.name));
           if (
             !nextM.team1BattingStats ||
             nextM.team1BattingStats.length < 5 ||
@@ -3283,14 +3306,40 @@ export default function App() {
 
         if (batchItems.length === 0) return;
 
-        const res = await fetch("/api/cricket/fetch-live-batch", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: batchItems })
-        });
-        if (!res.ok) return;
-        const json = await res.json();
-        const resultsMap = (json && json.success && json.results) ? json.results : {};
+        let resultsMap: Record<string, any> = {};
+        let batchOk = false;
+        try {
+          const res = await fetch("/api/cricket/fetch-live-batch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ items: batchItems })
+          });
+          const ct = res.headers.get("content-type") || "";
+          if (res.ok && ct.includes("application/json")) {
+            const json = await res.json();
+            if (json && json.success && json.results) {
+              resultsMap = json.results;
+              batchOk = true;
+            }
+          }
+        } catch {
+          // Network or static hosting error -> fall back to client direct sync below
+        }
+
+        if (!batchOk) {
+          const directSettled = await Promise.allSettled(
+            batchItems.slice(0, 3).map(async (item) => {
+              const directLive = await fetchLiveMatchDirectClient(item.url, item.team1, item.team2, item.sport as any);
+              return directLive ? { id: item.id, live: directLive } : null;
+            })
+          );
+          for (const entry of directSettled) {
+            if (entry.status === 'fulfilled' && entry.value && entry.value.live) {
+              resultsMap[entry.value.id] = entry.value.live;
+            }
+          }
+        }
+
         const validUpdates = batchItems
           .map(item => (resultsMap[item.id] ? { id: item.id, live: resultsMap[item.id], targetUrl: item.url } : null))
           .filter(Boolean) as Array<{ id: string; live: any; targetUrl: string }>;
@@ -3394,30 +3443,45 @@ export default function App() {
             const startupPList1 = liveSwappedStartup ? live.playerList2 : live.playerList1;
             const startupPList2 = liveSwappedStartup ? live.playerList1 : live.playerList2;
             const startupActiveStats = isT2Bat ? startupT2Stats : startupT1Stats;
-            const rawStartupBatting = (Array.isArray(startupActiveStats) && startupActiveStats.length > 0)
+            const isSameStartupInnings =
+              !isUpc &&
+              !m.isUpcoming &&
+              Boolean(m.battingTeam && areCricketTeamsSame(m.battingTeam, nextBat)) &&
+              ((m.balls || 0) > 0 || (m.score || 0) > 0 || (m.wickets || 0) > 0);
+            const incomingStartupRaw = (Array.isArray(startupActiveStats) && startupActiveStats.length > 0)
               ? startupActiveStats
-              : ((Array.isArray(live.battingStats) && live.battingStats.length > 0) ? live.battingStats : m.battingStats);
-            const resolvedStartupBatting = (Array.isArray(live.batsmen) && live.batsmen.length > 0)
+              : (Array.isArray(live.battingStats) && live.battingStats.length > 0 ? live.battingStats : undefined);
+            const rawStartupBatting = incomingStartupRaw
+              ? (isSameStartupInnings ? mergeBattingStatsListsMonotonic(m.battingStats, incomingStartupRaw) : incomingStartupRaw)
+              : m.battingStats;
+            const monotonicStartupT1 = (!isUpc && !m.isUpcoming && Array.isArray(startupT1Stats) && startupT1Stats.length > 0)
+              ? mergeBattingStatsListsMonotonic(m.team1BattingStats, startupT1Stats)
+              : ((Array.isArray(startupT1Stats) && startupT1Stats.length > 0) ? startupT1Stats : m.team1BattingStats);
+            const monotonicStartupT2 = (!isUpc && !m.isUpcoming && Array.isArray(startupT2Stats) && startupT2Stats.length > 0)
+              ? mergeBattingStatsListsMonotonic(m.team2BattingStats, startupT2Stats)
+              : ((Array.isArray(startupT2Stats) && startupT2Stats.length > 0) ? startupT2Stats : m.team2BattingStats);
+
+            let resolvedStartupBatting = (Array.isArray(live.batsmen) && live.batsmen.length > 0)
               ? mergeLiveBatsmenIntoStats(rawStartupBatting, live.batsmen, {
                   liveWickets: nextWkts,
                   lastWicketBatter: live.lastWicketBatter,
                   lastWicketMethod: live.lastWicketMethod,
                 })
               : rawStartupBatting;
-            const resolvedStartupT1Stats = !isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
-              ? mergeLiveBatsmenIntoStats(startupT1Stats || m.team1BattingStats, live.batsmen, {
+            let resolvedStartupT1Stats = !isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
+              ? mergeLiveBatsmenIntoStats(monotonicStartupT1, live.batsmen, {
                   liveWickets: nextWkts,
                   lastWicketBatter: live.lastWicketBatter,
                   lastWicketMethod: live.lastWicketMethod,
                 })
-              : ((Array.isArray(startupT1Stats) && startupT1Stats.length > 0) ? startupT1Stats : m.team1BattingStats);
-            const resolvedStartupT2Stats = isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
-              ? mergeLiveBatsmenIntoStats(startupT2Stats || m.team2BattingStats, live.batsmen, {
+              : monotonicStartupT1;
+            let resolvedStartupT2Stats = isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
+              ? mergeLiveBatsmenIntoStats(monotonicStartupT2, live.batsmen, {
                   liveWickets: nextWkts,
                   lastWicketBatter: live.lastWicketBatter,
                   lastWicketMethod: live.lastWicketMethod,
                 })
-              : ((Array.isArray(startupT2Stats) && startupT2Stats.length > 0) ? startupT2Stats : m.team2BattingStats);
+              : monotonicStartupT2;
 
             const startupLiveBowlerStats = live.liveBowlerStats && typeof live.liveBowlerStats === 'object'
               ? normalizeBowlerRecord(live.liveBowlerStats, startupBpo)
@@ -3442,6 +3506,25 @@ export default function App() {
               typeof live.activeBatsman1Idx === 'number' ? live.activeBatsman1Idx : m.activeBatsman1Idx,
               typeof live.activeBatsman2Idx === 'number' ? live.activeBatsman2Idx : m.activeBatsman2Idx
             );
+            if (!isUpc && Array.isArray(resolvedStartupBatting) && resolvedStartupBatting.length > 0) {
+              const markCreaseActive = (list?: PlayerStats[]) => {
+                if (!Array.isArray(list) || list.length === 0) return list;
+                const copy = list.map(p => ({ ...p }));
+                for (const idx of [startupActivePair.active1Idx, startupActivePair.active2Idx]) {
+                  if (typeof idx === 'number' && copy[idx] && !copy[idx].isOut) {
+                    copy[idx] = {
+                      ...copy[idx],
+                      yetToBat: false,
+                      wicketType: copy[idx].wicketType && copy[idx].wicketType !== 'yet to bat' ? copy[idx].wicketType : 'not out',
+                    };
+                  }
+                }
+                return copy;
+              };
+              resolvedStartupBatting = markCreaseActive(resolvedStartupBatting);
+              if (!isT2Bat) resolvedStartupT1Stats = markCreaseActive(resolvedStartupT1Stats);
+              else resolvedStartupT2Stats = markCreaseActive(resolvedStartupT2Stats);
+            }
 
             const isFinStartup = !onStartupBreak && !isUpc && Boolean(
               live.isFinished ||
@@ -3587,7 +3670,18 @@ export default function App() {
   // 1) Same match across DIFFERENT slips merges into ONE single Scorer match (shared linkedMatchId).
   // 2) Different events within the SAME slip are NEVER merged (and if previously merged, are automatically separated!).
   // 3) As soon as ANY match in a slip becomes 'Lost', all other Live / Upcoming matches of that slip are immediately removed from Scorer Live & Upcoming (unless still active in another non-Lost slip).
+  const selfHealBurstRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
   useEffect(() => {
+    const nowTick = Date.now();
+    if (nowTick - selfHealBurstRef.current.lastAt < 250) {
+      selfHealBurstRef.current.count += 1;
+      if (selfHealBurstRef.current.count > 12) {
+        return;
+      }
+    } else {
+      selfHealBurstRef.current = { count: 1, lastAt: nowTick };
+    }
+
     let matchesChanged = false;
     let cardsChanged = false;
     const rawCurrentList = [...(matchesRef.current || matches)];
@@ -3617,6 +3711,7 @@ export default function App() {
 
     // Map canonical match groups across DIFFERENT slips so identical matches across slips share a single Scorer match ID
     const canonicalEvents: Array<{ ev: BetEvent; cardLost: boolean; matchId: string; cardIds: Set<string> }> = [];
+    const canonicalByMatchId = new Map<string, { ev: BetEvent; cardLost: boolean; matchId: string; cardIds: Set<string> }>();
 
     // Pre-seed canonicalEvents with valid linked events (never allowing two events from the same slip to share a matchId)
     for (const card of dedupedSlipCards) {
@@ -3633,20 +3728,28 @@ export default function App() {
           g => !g.cardIds.has(card.id) && areTwoBetEventsSameMatch(g.ev, ev)
         );
         if (!existingGroup) {
-          canonicalEvents.push({
+          const group = {
             ev,
             cardLost: cardSettled,
             matchId: ev.linkedMatchId,
             cardIds: new Set([card.id])
-          });
+          };
+          canonicalEvents.push(group);
+          if (!canonicalByMatchId.has(ev.linkedMatchId)) {
+            canonicalByMatchId.set(ev.linkedMatchId, group);
+          }
         } else {
           existingGroup.cardIds.add(card.id);
+          if (!canonicalByMatchId.has(ev.linkedMatchId)) {
+            canonicalByMatchId.set(ev.linkedMatchId, existingGroup);
+          }
         }
       }
     }
 
     const activeMatchIdsNeededInLiveOrUpcoming = new Set<string>();
     const matchIdsToRemoveFromLiveOrUpcoming = new Set<string>();
+    const updatedMatchTeamsInPass = new Set<string>();
 
     const nextCards = dedupedSlipCards.map(card => {
       const cardLost = isSlipCardSettled(card);
@@ -3852,17 +3955,11 @@ export default function App() {
           g => !g.cardIds.has(card.id) && !usedMatchIdsInThisCard.has(g.matchId) && areTwoBetEventsSameMatch(g.ev, nextEv)
         );
 
-        // If this slip is settled (Win/Lost) OR this event is settled (Win/Lost/Cancel), hide/unlink its Scorer match from the main dashboard (unless manually linked)
         if (nextEv.linkedMatchId) {
           const linkedM = currentList.find(m => m.id === nextEv.linkedMatchId);
           if (linkedM) {
             const syncedEv = syncBetEventWithScorerMatch(nextEv, linkedM);
-            if (
-              syncedEv.status !== nextEv.status ||
-              syncedEv.score1 !== nextEv.score1 ||
-              syncedEv.score2 !== nextEv.score2 ||
-              syncedEv.liveProgressText !== nextEv.liveProgressText
-            ) {
+            if (syncedEv !== nextEv) {
               nextEv = syncedEv;
               evsChanged = true;
             }
@@ -3893,13 +3990,15 @@ export default function App() {
 
         if (nextEv.linkedMatchId) {
           usedMatchIdsInThisCard.add(nextEv.linkedMatchId);
-          if (!matchedCanonical && currentList.some(m => m.id === nextEv.linkedMatchId)) {
-            canonicalEvents.push({
+          if (!matchedCanonical && !canonicalByMatchId.has(nextEv.linkedMatchId) && currentList.some(m => m.id === nextEv.linkedMatchId)) {
+            const newGroup = {
               ev: nextEv,
               cardLost,
               matchId: nextEv.linkedMatchId,
               cardIds: new Set([card.id])
-            });
+            };
+            canonicalEvents.push(newGroup);
+            canonicalByMatchId.set(nextEv.linkedMatchId, newGroup);
           }
         }
         seenEventsInThisCard.push(nextEv);
@@ -3910,24 +4009,28 @@ export default function App() {
           activeMatchIdsNeededInLiveOrUpcoming.add(nextEv.linkedMatchId);
         }
 
-        const existingIdx = currentList.findIndex(m => m.id === nextEv.linkedMatchId);
-        if (existingIdx !== -1) {
-          const m = currentList[existingIdx];
-          // Ensure canonical team names match the first linked event
-          const canonEv = matchedCanonical ? matchedCanonical.ev : nextEv;
-          const [cT1, cT2] = extractBetEventTeams(canonEv);
-          const expectedName = `${cT1} vs ${cT2}`;
-          if (m.team1 !== cT1 || m.team2 !== cT2 || m.name !== expectedName) {
-            currentList[existingIdx] = {
-              ...m,
-              team1: cT1,
-              team2: cT2,
-              name: expectedName,
-              teams: [cT1, cT2],
-              battingTeam: m.sport === 'cricket' && m.battingTeam === m.team2 ? cT2 : cT1,
-              bowlingTeam: m.sport === 'cricket' && m.battingTeam === m.team2 ? cT1 : cT2
-            };
-            matchesChanged = true;
+        if (!updatedMatchTeamsInPass.has(nextEv.linkedMatchId)) {
+          updatedMatchTeamsInPass.add(nextEv.linkedMatchId);
+          const existingIdx = currentList.findIndex(m => m.id === nextEv.linkedMatchId);
+          if (existingIdx !== -1) {
+            const m = currentList[existingIdx];
+            // Always use the single authoritative canonical event for this matchId so two slips never fight over team order/spelling
+            const canonicalGroupForMatch = canonicalByMatchId.get(nextEv.linkedMatchId) || matchedCanonical;
+            const canonEv = canonicalGroupForMatch ? canonicalGroupForMatch.ev : nextEv;
+            const [cT1, cT2] = extractBetEventTeams(canonEv);
+            const expectedName = `${cT1} vs ${cT2}`;
+            if (m.team1 !== cT1 || m.team2 !== cT2 || m.name !== expectedName) {
+              currentList[existingIdx] = {
+                ...m,
+                team1: cT1,
+                team2: cT2,
+                name: expectedName,
+                teams: [cT1, cT2],
+                battingTeam: m.sport === 'cricket' && m.battingTeam === m.team2 ? cT2 : cT1,
+                bowlingTeam: m.sport === 'cricket' && m.battingTeam === m.team2 ? cT1 : cT2
+              };
+              matchesChanged = true;
+            }
           }
         }
         return nextEv;
@@ -3935,8 +4038,9 @@ export default function App() {
 
       const sortedEvs = sortEventsChronologically(mappedEvs);
       const orderChanged = sortedEvs.some((e, idx) => e.id !== mappedEvs[idx]?.id);
-      const recalcSlip = evsChanged ? recalculateBetSlipSummary({ ...card.slipData, events: sortedEvs }) : { ...card.slipData, events: sortedEvs };
-      if (!evsChanged && !orderChanged && recalcSlip.status === card.slipData.status) return card;
+      const slipInput = evsChanged || orderChanged ? { ...card.slipData, events: sortedEvs } : card.slipData;
+      const recalcSlip = recalculateBetSlipSummary(slipInput);
+      if (!evsChanged && !orderChanged && recalcSlip === card.slipData) return card;
       cardsChanged = true;
       return {
         ...card,
@@ -4320,11 +4424,15 @@ export default function App() {
 
     if (needsFinishedTimestamp.length > 0) {
       setMatches(prev => {
-        const nextList = prev.map(m =>
-          needsFinishedTimestamp.includes(m.id) && !m.finishedAt
-            ? { ...m, finishedAt: now }
-            : m
-        );
+        let changed = false;
+        const nextList = prev.map(m => {
+          if (needsFinishedTimestamp.includes(m.id) && !m.finishedAt) {
+            changed = true;
+            return { ...m, finishedAt: now };
+          }
+          return m;
+        });
+        if (!changed) return prev;
         matchesRef.current = nextList;
         return nextList;
       });
@@ -4363,62 +4471,63 @@ export default function App() {
         betInnings = linkedMs.innings || 1;
       }
 
-      setSavedSlipCards(prevCards => {
-        if (prevCards.length === 0) {
-          const rawNewEv: BetEvent = {
-            id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            eventNumber: '1',
-            dateTime: dtFormatted,
-            sport: targetMatch.sport === 'football' ? 'Football' : 'Cricket',
-            league:
-              targetMatch.sport === 'football'
-                ? 'Football Match'
-                : `Cricket (${targetMatch.maxOvers || 20} Ov)`,
-            match: `${t1} - ${t2}`,
-            team1: t1,
-            team2: t2,
-            selection,
-            odds: msOdd,
-            status: 'Pending',
-            score1: '',
-            score2: '',
-            linkedMatchId: targetMatch.id,
-            linkedMilestoneId: milestoneId,
-            autoSyncScore: true,
-            autoSettleResult: true,
-            betRuleType,
-            betTargetValue,
-            betTargetOver,
-            betInnings
-          };
-          const syncedNew = syncBetEventWithScorerMatch(rawNewEv, targetMatch);
-          const newNum = Math.floor(80000000000 + Math.random() * 10000000000).toString();
-          const nextSlip = recalculateBetSlipSummary({
-            id: `slip-${Date.now()}`,
-            slipNumber: newNum,
-            dateTime: dtFormatted,
-            betType: 'Single',
-            stake: '500.00',
-            overallOdds: msOdd,
-            wonOdds: '0.00',
-            potentialWinnings: (500 * (parseFloat(msOdd) || 1.85)).toFixed(2),
-            wonPayout: '0.00',
-            status: 'Pending',
-            events: [syncedNew]
-          });
-          const createdCard: SavedSlipCard = {
-            id: `card-${Date.now()}`,
-            amount: nextSlip.stake,
-            currency: 'BDT',
-            countBadge: 1,
-            colorScheme: 'white',
-            slipData: nextSlip
-          };
-          setActiveSlipCardId(createdCard.id);
-          return [createdCard];
-        }
-
-        return prevCards.map(card => {
+      const existingSlipCards = savedSlipCardsRef.current || [];
+      if (existingSlipCards.length === 0) {
+        const rawNewEv: BetEvent = {
+          id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          eventNumber: '1',
+          dateTime: dtFormatted,
+          sport: targetMatch.sport === 'football' ? 'Football' : 'Cricket',
+          league:
+            targetMatch.sport === 'football'
+              ? 'Football Match'
+              : `Cricket (${targetMatch.maxOvers || 20} Ov)`,
+          match: `${t1} - ${t2}`,
+          team1: t1,
+          team2: t2,
+          selection,
+          odds: msOdd,
+          status: 'Pending',
+          score1: '',
+          score2: '',
+          linkedMatchId: targetMatch.id,
+          linkedMilestoneId: milestoneId,
+          autoSyncScore: true,
+          autoSettleResult: true,
+          betRuleType,
+          betTargetValue,
+          betTargetOver,
+          betInnings
+        };
+        const syncedNew = syncBetEventWithScorerMatch(rawNewEv, targetMatch);
+        const newNum = Math.floor(80000000000 + Math.random() * 10000000000).toString();
+        const nextSlip = recalculateBetSlipSummary({
+          id: `slip-${Date.now()}`,
+          slipNumber: newNum,
+          dateTime: dtFormatted,
+          betType: 'Single',
+          stake: '500.00',
+          overallOdds: msOdd,
+          wonOdds: '0.00',
+          potentialWinnings: (500 * (parseFloat(msOdd) || 1.85)).toFixed(2),
+          wonPayout: '0.00',
+          status: 'Pending',
+          events: [syncedNew]
+        });
+        const createdCard: SavedSlipCard = {
+          id: `card-${Date.now()}`,
+          amount: nextSlip.stake,
+          currency: 'BDT',
+          countBadge: 1,
+          colorScheme: 'white',
+          slipData: nextSlip
+        };
+        savedSlipCardsRef.current = [createdCard];
+        setSavedSlipCards([createdCard]);
+        setActiveSlipCardId(createdCard.id);
+      } else {
+        setSavedSlipCards(prevCards => {
+          return prevCards.map(card => {
           const targetCardId = activeSlipCardId || prevCards[0]?.id;
           if (card.id !== targetCardId) return card;
 
@@ -4497,6 +4606,7 @@ export default function App() {
           };
         });
       });
+      }
 
       toast.success(
         lang === 'bn'
@@ -4677,8 +4787,13 @@ export default function App() {
 
     if (toMakeLiveIds.length > 0 || toMakeFinishedIds.length > 0) {
       setMatches(prev => {
+        let changed = false;
         const nextList = prev.map(m => {
           if (toMakeFinishedIds.includes(m.id)) {
+            if (m.sectionOverride === 'finished' && m.isFinished && !m.isUpcoming && m.finishedAt) {
+              return m;
+            }
+            changed = true;
             return {
               ...m,
               isFinished: true,
@@ -4688,6 +4803,10 @@ export default function App() {
             };
           }
           if (toMakeLiveIds.includes(m.id)) {
+            if (m.sectionOverride === 'live' && !m.isUpcoming && !m.isFinished) {
+              return m;
+            }
+            changed = true;
             return {
               ...m,
               isUpcoming: false,
@@ -4703,6 +4822,7 @@ export default function App() {
           }
           return m;
         });
+        if (!changed) return prev;
         matchesRef.current = nextList;
         return nextList;
       });
@@ -4940,6 +5060,8 @@ export default function App() {
   const matchLineupViewRef = useRef<'lineup' | 'single'>(matchLineupView);
   matchLineupViewRef.current = matchLineupView;
   const [lineupPageIndex, setLineupPageIndex] = useState<number>(0);
+  const lineupPageIndexRef = useRef<number>(lineupPageIndex);
+  lineupPageIndexRef.current = lineupPageIndex;
 
   // Pool of matches to draw into 3-match lineup ("সারিবদ্ধ তালিকা"): strictly excludes upcoming matches until they become live (0/0 0.0)!
   const effectiveLineupPool = useMemo(() => {
@@ -4964,9 +5086,10 @@ export default function App() {
     const idx = effectiveLineupPool.findIndex(m => m.id === currentMatchId);
     if (idx !== -1) {
       const targetRow = Math.floor(idx / MATCHES_PER_LINEUP);
-      setLineupPageIndex(targetRow);
-    } else if (lineupPageIndex >= totalLineupPages) {
-      setLineupPageIndex(Math.max(0, totalLineupPages - 1));
+      setLineupPageIndex(prev => (prev === targetRow ? prev : targetRow));
+    } else {
+      const clamped = Math.max(0, totalLineupPages - 1);
+      setLineupPageIndex(prev => (prev >= totalLineupPages && prev !== clamped ? clamped : prev));
     }
   }, [currentMatchId, effectiveLineupPool.length, totalLineupPages]);
 
@@ -4978,15 +5101,16 @@ export default function App() {
     if (pool.length === 0) return;
     const totalRows = Math.max(1, Math.ceil(pool.length / MATCHES_PER_LINEUP));
     const safeRow = ((rowIdx % totalRows) + totalRows) % totalRows;
-    setSwipeDirection(safeRow >= lineupPageIndex ? 'right' : 'left');
+    setSwipeDirection(safeRow >= lineupPageIndexRef.current ? 'right' : 'left');
     setAutoSwipeProgress(0);
+    lineupPageIndexRef.current = safeRow;
     setLineupPageIndex(safeRow);
     const firstMatchInRow = pool[safeRow * MATCHES_PER_LINEUP];
     if (firstMatchInRow) {
       currentMatchIdRef.current = firstMatchInRow.id;
       setCurrentMatchId(firstMatchInRow.id);
     }
-  }, [effectiveLineupPool, activeSwipePool, lineupPageIndex]);
+  }, [effectiveLineupPool, activeSwipePool]);
 
   const handleNextMatch = useCallback(() => {
     setSwipeDirection('right');
@@ -4998,16 +5122,15 @@ export default function App() {
 
     if (matchLineupViewRef.current === 'lineup' && totalRows > 1) {
       // In 3-Matches Lineup View: advance to the NEXT ROW (সারি ১ -> সারি ২ -> সারি ৩ -> ...)
-      setLineupPageIndex(prev => {
-        const safePrevRow = ((prev % totalRows) + totalRows) % totalRows;
-        const nextRow = (safePrevRow + 1) % totalRows;
-        const firstMatchInNextRow = pool[nextRow * MATCHES_PER_LINEUP];
-        if (firstMatchInNextRow) {
-          currentMatchIdRef.current = firstMatchInNextRow.id;
-          setCurrentMatchId(firstMatchInNextRow.id);
-        }
-        return nextRow;
-      });
+      const safePrevRow = ((lineupPageIndexRef.current % totalRows) + totalRows) % totalRows;
+      const nextRow = (safePrevRow + 1) % totalRows;
+      lineupPageIndexRef.current = nextRow;
+      setLineupPageIndex(nextRow);
+      const firstMatchInNextRow = pool[nextRow * MATCHES_PER_LINEUP];
+      if (firstMatchInNextRow) {
+        currentMatchIdRef.current = firstMatchInNextRow.id;
+        setCurrentMatchId(firstMatchInNextRow.id);
+      }
     } else {
       // In Single Match View: advance sequentially 1, 2, 3, 4 ... 1, 2, 3, 4 ...
       const curIdx = pool.findIndex(m => m.id === currentMatchIdRef.current);
@@ -5016,7 +5139,9 @@ export default function App() {
       if (nextM) {
         currentMatchIdRef.current = nextM.id;
         setCurrentMatchId(nextM.id);
-        setLineupPageIndex(Math.floor(nextIdx / MATCHES_PER_LINEUP));
+        const nextRow = Math.floor(nextIdx / MATCHES_PER_LINEUP);
+        lineupPageIndexRef.current = nextRow;
+        setLineupPageIndex(nextRow);
       }
     }
   }, [effectiveLineupPool, displayableMatches]);
@@ -5031,16 +5156,15 @@ export default function App() {
 
     if (matchLineupViewRef.current === 'lineup' && totalRows > 1) {
       // In 3-Matches Lineup View: go to the PREVIOUS ROW
-      setLineupPageIndex(prev => {
-        const safePrevRow = ((prev % totalRows) + totalRows) % totalRows;
-        const prevRow = (safePrevRow - 1 + totalRows) % totalRows;
-        const firstMatchInPrevRow = pool[prevRow * MATCHES_PER_LINEUP];
-        if (firstMatchInPrevRow) {
-          currentMatchIdRef.current = firstMatchInPrevRow.id;
-          setCurrentMatchId(firstMatchInPrevRow.id);
-        }
-        return prevRow;
-      });
+      const safePrevRow = ((lineupPageIndexRef.current % totalRows) + totalRows) % totalRows;
+      const prevRow = (safePrevRow - 1 + totalRows) % totalRows;
+      lineupPageIndexRef.current = prevRow;
+      setLineupPageIndex(prevRow);
+      const firstMatchInPrevRow = pool[prevRow * MATCHES_PER_LINEUP];
+      if (firstMatchInPrevRow) {
+        currentMatchIdRef.current = firstMatchInPrevRow.id;
+        setCurrentMatchId(firstMatchInPrevRow.id);
+      }
     } else {
       // In Single Match View: go to previous match sequentially
       const curIdx = pool.findIndex(m => m.id === currentMatchIdRef.current);
@@ -5049,7 +5173,9 @@ export default function App() {
       if (prevM) {
         currentMatchIdRef.current = prevM.id;
         setCurrentMatchId(prevM.id);
-        setLineupPageIndex(Math.floor(prevIdx / MATCHES_PER_LINEUP));
+        const prevRow = Math.floor(prevIdx / MATCHES_PER_LINEUP);
+        lineupPageIndexRef.current = prevRow;
+        setLineupPageIndex(prevRow);
       }
     }
   }, [effectiveLineupPool, displayableMatches]);
@@ -5098,6 +5224,16 @@ export default function App() {
     const applyUpdate = (m: MatchState): MatchState =>
       typeof updater === 'function' ? (updater as (prev: MatchState) => MatchState)(m) : updater;
     const activeId = currentMatchIdRef.current;
+    if ((matchesRef.current || []).length === 0) {
+      const baseMatch = matchRef.current || createNewMatch("Match 1");
+      const updated = applyUpdate(baseMatch);
+      currentMatchIdRef.current = updated.id;
+      matchRef.current = updated;
+      matchesRef.current = [updated];
+      setMatches([updated]);
+      setCurrentMatchId(updated.id);
+      return;
+    }
     setMatches(prev => {
       const idx = prev.findIndex(m => m.id === activeId);
       if (idx >= 0) {
@@ -5112,9 +5248,6 @@ export default function App() {
       }
       const baseMatch = matchRef.current || createNewMatch("Match 1");
       const updated = applyUpdate(baseMatch);
-      currentMatchIdRef.current = updated.id;
-      setCurrentMatchId(updated.id);
-      matchRef.current = updated;
       matchesRef.current = [updated];
       return [updated];
     });
@@ -5480,6 +5613,8 @@ export default function App() {
   const loadAdminDefaultsFromServer = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/defaults');
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) return;
       const data = await res.json();
       if (data && data.success && Array.isArray(data.matches) && data.matches.length > 0) {
         setMatches(prev => {
@@ -5942,6 +6077,7 @@ export default function App() {
         return;
       }
       let updatedTargetMatch: MatchState | null = null;
+      let createdMatchId: string | null = null;
       setMatches(prevList => {
         if (targetMatchId && deletedMatchIdsRef.current.has(targetMatchId)) {
           return prevList;
@@ -5953,9 +6089,9 @@ export default function App() {
         if (idx === -1 && isManual && prevList.length === 0) {
           const created = updater(currentMatchSnapshot || createNewMatch("Match 1"));
           updatedTargetMatch = created;
+          createdMatchId = created.id;
           currentMatchIdRef.current = created.id;
           matchRef.current = created;
-          setCurrentMatchId(created.id);
           matchesRef.current = [created];
           return [created];
         }
@@ -5971,6 +6107,9 @@ export default function App() {
         matchesRef.current = nextList;
         return nextList;
       });
+      if (createdMatchId) {
+        setCurrentMatchId(createdMatchId);
+      }
 
       // Synchronously update linked Bet Slip events in the exact same React batch for zero-frame lag
       if (updatedTargetMatch) {
@@ -6065,7 +6204,8 @@ export default function App() {
           });
           clearTimeout(timeoutId);
 
-          if (res.ok) {
+          const ct = res.headers.get("content-type") || "";
+          if (res.ok && ct.includes("application/json")) {
             const data = await res.json();
             if (data && data.success && data.data) {
               live = data.data;
@@ -6487,8 +6627,7 @@ export default function App() {
           Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam)) &&
           typeof live.totalBalls === 'number' &&
           typeof live.score === 'number' &&
-          prev.balls > live.totalBalls &&
-          prev.score > live.score;
+          (prev.balls > live.totalBalls || (prev.balls === live.totalBalls && prev.score > live.score));
 
         if (isSameInningsLocallyAhead) {
           return prev;
@@ -6612,11 +6751,21 @@ export default function App() {
         }
 
         if (!isUpcNow || matchHasLocalCrkProgress) {
+          const sameMatchAndNotReset = !urlChanged && !isUpcNow;
+          const isFreshActiveInningsStart =
+            Number(live.score || 0) === 0 &&
+            Number(live.totalBalls || 0) === 0 &&
+            Number(live.wickets || 0) === 0 &&
+            Boolean(prev.battingTeam && !areCricketTeamsSame(prev.battingTeam, next.battingTeam));
           if (Array.isArray(mappedLiveT1Stats) && mappedLiveT1Stats.length > 0) {
-            next.team1BattingStats = mappedLiveT1Stats;
+            next.team1BattingStats = (sameMatchAndNotReset && !(!isLiveBatT2 && isFreshActiveInningsStart))
+              ? mergeBattingStatsListsMonotonic(prev.team1BattingStats, mappedLiveT1Stats)
+              : mappedLiveT1Stats;
           }
           if (Array.isArray(mappedLiveT2Stats) && mappedLiveT2Stats.length > 0) {
-            next.team2BattingStats = mappedLiveT2Stats;
+            next.team2BattingStats = (sameMatchAndNotReset && !(isLiveBatT2 && isFreshActiveInningsStart))
+              ? mergeBattingStatsListsMonotonic(prev.team2BattingStats, mappedLiveT2Stats)
+              : mappedLiveT2Stats;
           }
           next.team1BowlingStats = mergeBowlingStatsLists(
             urlChanged ? undefined : prev.team1BowlingStats,
@@ -6637,11 +6786,18 @@ export default function App() {
             next.playerList2 = mappedLivePList2;
           }
 
+          const sameActiveInningsPrev =
+            sameMatchAndNotReset &&
+            !isFreshActiveInningsStart &&
+            Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam));
           const activeMappedTeamStats = isLiveBatT2 ? mappedLiveT2Stats : mappedLiveT1Stats;
-          if (Array.isArray(activeMappedTeamStats) && activeMappedTeamStats.length > 0) {
-            next.battingStats = activeMappedTeamStats;
-          } else if (Array.isArray(live.battingStats) && live.battingStats.length > 0) {
-            next.battingStats = live.battingStats;
+          const incomingActiveList = (Array.isArray(activeMappedTeamStats) && activeMappedTeamStats.length > 0)
+            ? activeMappedTeamStats
+            : (Array.isArray(live.battingStats) && live.battingStats.length > 0 ? live.battingStats : undefined);
+          if (incomingActiveList) {
+            next.battingStats = sameActiveInningsPrev
+              ? mergeBattingStatsListsMonotonic(prev.battingStats, incomingActiveList)
+              : incomingActiveList;
           }
 
           // Merge real-time sv3 / live batsmen by name into active battingStats & active team stats
@@ -6691,6 +6847,25 @@ export default function App() {
           next.activeBatsman2Idx = resolvedIdxPair.active2Idx;
         } else if (typeof live.activeBatsman2Idx === 'number' && live.activeBatsman2Idx !== next.activeBatsman1Idx) {
           next.activeBatsman2Idx = live.activeBatsman2Idx;
+        }
+        if ((!isUpcNow || matchHasLocalCrkProgress) && Array.isArray(next.battingStats) && next.battingStats.length > 0) {
+          const activateCreaseSlots = (list?: PlayerStats[]) => {
+            if (!Array.isArray(list) || list.length === 0) return list;
+            const copy = list.map(p => ({ ...p }));
+            for (const idx of [resolvedIdxPair.active1Idx, resolvedIdxPair.active2Idx]) {
+              if (typeof idx === 'number' && copy[idx] && !copy[idx].isOut) {
+                copy[idx] = {
+                  ...copy[idx],
+                  yetToBat: false,
+                  wicketType: copy[idx].wicketType && copy[idx].wicketType !== 'yet to bat' ? copy[idx].wicketType : 'not out',
+                };
+              }
+            }
+            return copy;
+          };
+          next.battingStats = activateCreaseSlots(next.battingStats);
+          if (isLiveBatT2) next.team2BattingStats = activateCreaseSlots(next.team2BattingStats);
+          else next.team1BattingStats = activateCreaseSlots(next.team1BattingStats);
         }
 
         if (typeof live.onStrikeIdx === 'number') {
@@ -7055,21 +7230,24 @@ export default function App() {
       if (toRemoveNow.length > 0) {
         const removeSet = new Set(toRemoveNow);
         toRemoveNow.forEach(id => deletedMatchIdsRef.current.add(id));
-        setMatches(prev => {
-          const next = prev.filter(m => !removeSet.has(m.id));
-          matchesRef.current = next;
-          try {
-            localStorage.setItem(STORAGE_KEY_MATCHES, JSON.stringify(next));
-          } catch {}
-          if (next.length > 0 && !next.some(m => m.id === currentMatchIdRef.current)) {
-            currentMatchIdRef.current = next[0].id;
-            setCurrentMatchId(next[0].id);
-          } else if (next.length === 0 && currentMatchIdRef.current) {
-            currentMatchIdRef.current = '';
-            setCurrentMatchId('');
-          }
-          return next;
-        });
+        const currentMatches = matchesRef.current || matches;
+        const remainingMatches = currentMatches.filter(m => !removeSet.has(m.id));
+        matchesRef.current = remainingMatches;
+        try {
+          localStorage.setItem(STORAGE_KEY_MATCHES, JSON.stringify(remainingMatches));
+        } catch {}
+        let nextCurrentAfterManual: string | null = null;
+        if (remainingMatches.length > 0 && !remainingMatches.some(m => m.id === currentMatchIdRef.current)) {
+          currentMatchIdRef.current = remainingMatches[0].id;
+          nextCurrentAfterManual = remainingMatches[0].id;
+        } else if (remainingMatches.length === 0 && currentMatchIdRef.current) {
+          currentMatchIdRef.current = '';
+          nextCurrentAfterManual = '';
+        }
+        setMatches(prev => prev.filter(m => !removeSet.has(m.id)));
+        if (nextCurrentAfterManual !== null) {
+          setCurrentMatchId(nextCurrentAfterManual);
+        }
       }
 
       setSavedSlipCards(finalCards);
@@ -7092,29 +7270,32 @@ export default function App() {
     const removeSet = new Set(validIds);
     validIds.forEach(id => deletedMatchIdsRef.current.add(id));
 
-    setMatches(prev => {
-      const nextMatches = prev.filter(m => !removeSet.has(m.id));
-      matchesRef.current = nextMatches;
-      try {
-        localStorage.setItem(STORAGE_KEY_MATCHES, JSON.stringify(nextMatches));
-      } catch {}
-      if (nextMatches.length > 0) {
-        if (removeSet.has(currentMatchIdRef.current) || !nextMatches.some(m => m.id === currentMatchIdRef.current)) {
-          currentMatchIdRef.current = nextMatches[0].id;
-          setCurrentMatchId(nextMatches[0].id);
-          try {
-            localStorage.setItem(STORAGE_KEY_CURRENT_ID, nextMatches[0].id);
-          } catch {}
-        }
-      } else {
-        currentMatchIdRef.current = '';
-        setCurrentMatchId('');
+    const remainingMatches = (matchesRef.current || []).filter(m => !removeSet.has(m.id));
+    matchesRef.current = remainingMatches;
+    try {
+      localStorage.setItem(STORAGE_KEY_MATCHES, JSON.stringify(remainingMatches));
+    } catch {}
+    let nextCurrentAfterDelete: string | null = null;
+    if (remainingMatches.length > 0) {
+      if (removeSet.has(currentMatchIdRef.current) || !remainingMatches.some(m => m.id === currentMatchIdRef.current)) {
+        currentMatchIdRef.current = remainingMatches[0].id;
+        nextCurrentAfterDelete = remainingMatches[0].id;
         try {
-          localStorage.setItem(STORAGE_KEY_CURRENT_ID, '');
+          localStorage.setItem(STORAGE_KEY_CURRENT_ID, remainingMatches[0].id);
         } catch {}
       }
-      return nextMatches;
-    });
+    } else if (currentMatchIdRef.current) {
+      currentMatchIdRef.current = '';
+      nextCurrentAfterDelete = '';
+      try {
+        localStorage.setItem(STORAGE_KEY_CURRENT_ID, '');
+      } catch {}
+    }
+
+    setMatches(prev => prev.filter(m => !removeSet.has(m.id)));
+    if (nextCurrentAfterDelete !== null) {
+      setCurrentMatchId(nextCurrentAfterDelete);
+    }
   }, []);
 
   // Delete an event from Bet Slip and remove its linked match from Scorer
@@ -7690,31 +7871,42 @@ export default function App() {
         });
 
         try {
-          const res = await fetch('/api/cricket/fetch-live-batch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ items: batchPayload })
-          });
-          if (res.status === 429) {
-            rateLimitCooldownUntilRef.current = Date.now() + 15000;
-          } else if (res.ok) {
-            const json = await res.json();
-            const resultsMap = (json && json.success && json.results) ? json.results : {};
-            for (const item of batchPayload) {
-              if (!isMounted) break;
-              const liveData = resultsMap[item.id] || resultsMap[item.url];
-              if (liveData) {
-                await fetchLiveMatchDataRef.current(item.url, false, {
-                  id: item.id,
-                  team1: item.team1,
-                  team2: item.team2,
-                  sport: (item.sport === 'football' ? 'football' : 'cricket'),
-                  preloadedLive: liveData
-                });
+          let batchSucceeded = false;
+          let rateLimited = false;
+          try {
+            const res = await fetch('/api/cricket/fetch-live-batch', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ items: batchPayload })
+            });
+            const ct = res.headers.get('content-type') || '';
+            if (res.status === 429) {
+              rateLimited = true;
+              rateLimitCooldownUntilRef.current = Date.now() + 15000;
+            } else if (res.ok && ct.includes('application/json')) {
+              const json = await res.json();
+              const resultsMap = (json && json.success && json.results) ? json.results : {};
+              batchSucceeded = true;
+              for (const item of batchPayload) {
+                if (!isMounted) break;
+                const liveData = resultsMap[item.id] || resultsMap[item.url];
+                if (liveData) {
+                  await fetchLiveMatchDataRef.current(item.url, false, {
+                    id: item.id,
+                    team1: item.team1,
+                    team2: item.team2,
+                    sport: (item.sport === 'football' ? 'football' : 'cricket'),
+                    preloadedLive: liveData
+                  });
+                }
               }
             }
-          } else if (!res.ok) {
-            // Static hosting fallback (e.g. Cloudflare Pages md-akbor-hosen.pages.dev)
+          } catch {
+            // Static hosting or network failure -> run client direct fallback below
+          }
+
+          if (!rateLimited && !batchSucceeded) {
+            // Static hosting fallback (e.g. Cloudflare Pages where /api/* returns 200 HTML)
             for (const item of batchPayload.slice(0, 3)) {
               if (!isMounted) break;
               try {
@@ -8474,32 +8666,60 @@ export default function App() {
 
   const swapBattingTeams = () => {
     setMatch(prev => {
-      const newBatting = prev.team1 === prev.battingTeam ? prev.team2 : prev.team1;
-      const newBowling = newBatting === prev.team1 ? prev.team2 : prev.team1;
+      const wasT2Batting = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const newBatting = wasT2Batting ? prev.team1 : prev.team2;
+      const newBowling = wasT2Batting ? prev.team2 : prev.team1;
       return {
         ...prev,
         team1: prev.team2,
         team2: prev.team1,
+        teams: [prev.team2, prev.team1],
+        name: `${prev.team2} vs ${prev.team1}`,
+        team1Score: prev.team2Score,
+        team2Score: prev.team1Score,
+        playerList1: prev.playerList2,
+        playerList2: prev.playerList1,
+        team1BattingStats: prev.team2BattingStats,
+        team2BattingStats: prev.team1BattingStats,
+        team1BowlingStats: prev.team2BowlingStats,
+        team2BowlingStats: prev.team1BowlingStats,
         battingTeam: newBatting,
-        bowlingTeam: newBowling
+        bowlingTeam: newBowling,
+        isSwapped: !prev.isSwapped,
       };
     });
     toast.success(lang === 'bn' ? "দল অদলবদল করা হয়েছে" : "Teams swapped successfully");
   };
 
   const handleAdjustScore = (amount: number) => {
-    setMatch(prev => ({
-      ...prev,
-      score: Math.max(0, prev.score + amount)
-    }));
+    setMatch(prev => {
+      const bpo = prev.format === '100' ? 5 : 6;
+      const nextScore = Math.max(0, prev.score + amount);
+      const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const fmt = `${nextScore}/${prev.wickets} (${Math.floor((prev.balls || 0) / bpo)}.${(prev.balls || 0) % bpo})`;
+      return {
+        ...prev,
+        score: nextScore,
+        team1Score: !isT2Bat ? fmt : prev.team1Score,
+        team2Score: isT2Bat ? fmt : prev.team2Score,
+      };
+    });
   };
 
   const handleAdjustWickets = (amount: number) => {
     const maxWkts = match.maxWickets || 10;
-    setMatch(prev => ({
-      ...prev,
-      wickets: Math.max(0, Math.min(maxWkts, prev.wickets + amount))
-    }));
+    setMatch(prev => {
+      const bpo = prev.format === '100' ? 5 : 6;
+      const nextWickets = Math.max(0, Math.min(maxWkts, prev.wickets + amount));
+      const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const fmt = `${prev.score}/${nextWickets} (${Math.floor((prev.balls || 0) / bpo)}.${(prev.balls || 0) % bpo})`;
+      return {
+        ...prev,
+        wickets: nextWickets,
+        team1Score: !isT2Bat ? fmt : prev.team1Score,
+        team2Score: isT2Bat ? fmt : prev.team2Score,
+      };
+    });
   };
 
   const handleAdjustOvers = (amount: number) => {
@@ -8511,9 +8731,13 @@ export default function App() {
       const currentBalls = prev.balls % bpo;
       const newOvers = Math.max(0, currentOvers + amount);
       const newTotalBalls = Math.min(maxBallsVal, (newOvers * bpo) + currentBalls);
+      const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const fmt = `${prev.score}/${prev.wickets} (${Math.floor(newTotalBalls / bpo)}.${newTotalBalls % bpo})`;
       return {
         ...prev,
-        balls: newTotalBalls
+        balls: newTotalBalls,
+        team1Score: !isT2Bat ? fmt : prev.team1Score,
+        team2Score: isT2Bat ? fmt : prev.team2Score,
       };
     });
   };
@@ -8523,9 +8747,14 @@ export default function App() {
       const bpo = prev.format === '100' ? 5 : 6;
       const maxOversVal = prev.maxOvers || 20;
       const maxBallsVal = maxOversVal * bpo;
+      const newTotalBalls = Math.max(0, Math.min(maxBallsVal, prev.balls + amount));
+      const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const fmt = `${prev.score}/${prev.wickets} (${Math.floor(newTotalBalls / bpo)}.${newTotalBalls % bpo})`;
       return {
         ...prev,
-        balls: Math.max(0, Math.min(maxBallsVal, prev.balls + amount))
+        balls: newTotalBalls,
+        team1Score: !isT2Bat ? fmt : prev.team1Score,
+        team2Score: isT2Bat ? fmt : prev.team2Score,
       };
     });
   };
@@ -8636,7 +8865,8 @@ export default function App() {
       nextState.type === 'hat_trick' ||
       nextState.type === 'five_wickets' ||
       nextState.type === 'ten_wickets' ||
-      nextState.type === 'milestone_runs';
+      nextState.type === 'milestone_runs' ||
+      nextState.type === 'goal';
     const durationMs = isMajorMilestone ? 4200 : 2800;
     celebrationTimerRef.current = setTimeout(() => {
       setCelebration({ type: null, visible: false, showAnimation: false });
@@ -8681,7 +8911,10 @@ export default function App() {
     }
 
     if (!displayConfigs.showAnimations) return;
-    const detected = detectCricketCelebration(prevMatch, match, lang);
+    const detected =
+      match.sport === 'football'
+        ? detectFootballCelebration(prevMatch, match, lang)
+        : detectCricketCelebration(prevMatch, match, lang);
     if (detected) {
       triggerCelebration(detected);
     }
@@ -10683,6 +10916,7 @@ export default function App() {
         active2Idx: preBallActive2,
         onStrikeIdx: preBallStrike,
         runsOnly: runs,
+        bowlerName: prev.liveBowler || undefined,
       };
       const newHistory = [recordedEvent, ...(prev.history || [])];
 
@@ -11139,32 +11373,74 @@ export default function App() {
   const saveTeamScoreEdit = () => {
     const bpo = match.format === '100' ? 5 : 6;
     setMatch(prev => {
-      const teamChanged = prev.battingTeam !== tempEditScore.battingTeam;
+      const teamChanged = !areCricketTeamsSame(prev.battingTeam || prev.team1, tempEditScore.battingTeam);
+      const prevWasT2 = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+      const nextIsT2 = areCricketTeamsSame(tempEditScore.battingTeam, prev.team2) && !areCricketTeamsSame(tempEditScore.battingTeam, prev.team1);
       const nextBallsCalc = (tempEditScore.overs * bpo) + (tempEditScore.balls % bpo);
+      const formattedIncomingScore = `${tempEditScore.runs}/${tempEditScore.wickets} (${Math.floor(nextBallsCalc / bpo)}.${nextBallsCalc % bpo})`;
       const hasSecondInnEdit = Boolean((prev.target && prev.target > 0) || prev.firstInningsScore || prev.firstInningsTotalScore);
       const isEditDone = hasSecondInnEdit && ((prev.target && prev.target > 0 && tempEditScore.runs >= prev.target) || tempEditScore.wickets >= (prev.maxWickets || 10) || nextBallsCalc >= (prev.maxOvers || 20) * bpo);
+      const outgoingFormattedScore = `${prev.score}/${prev.wickets} (${Math.floor((prev.balls || 0) / bpo)}.${(prev.balls || 0) % bpo})`;
+
       const next: MatchState = {
         ...prev,
         score: tempEditScore.runs,
         wickets: tempEditScore.wickets,
         balls: nextBallsCalc,
         battingTeam: tempEditScore.battingTeam,
+        bowlingTeam: nextIsT2 ? prev.team1 : prev.team2,
         isUpcoming: false,
         isFinished: isEditDone ? true : false,
         finishedAt: isEditDone ? (prev.finishedAt || Date.now()) : undefined,
         sectionOverride: isEditDone ? 'finished' : 'live'
       };
-      
+
       if (teamChanged) {
-        const newList = tempEditScore.battingTeam === prev.team1 ? (prev.playerList1 || []) : (prev.playerList2 || []);
-        if (newList.length > 0) {
-          next.battingStats = newList.map((name, idx) => ({
-            name, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: idx > 1, wicketType: idx <= 1 ? 'not out' : undefined
-          }));
-          next.activeBatsman1Idx = 0;
-          next.activeBatsman2Idx = 1;
-          next.onStrikeIdx = 0;
+        if (prevWasT2) {
+          next.team2Score = prev.team2Score || outgoingFormattedScore;
+          if (Array.isArray(prev.battingStats) && prev.battingStats.length > 0) {
+            next.team2BattingStats = selectFresherBattingStats(prev.battingStats, prev.team2BattingStats);
+          }
+        } else {
+          next.team1Score = prev.team1Score || outgoingFormattedScore;
+          if (Array.isArray(prev.battingStats) && prev.battingStats.length > 0) {
+            next.team1BattingStats = selectFresherBattingStats(prev.battingStats, prev.team1BattingStats);
+          }
         }
+
+        const existingIncoming = nextIsT2 ? next.team2BattingStats : next.team1BattingStats;
+        if (Array.isArray(existingIncoming) && existingIncoming.length > 0) {
+          const statsCopy = existingIncoming.map(p => ({ ...p }));
+          const pair = resolveActiveBatterIndices(statsCopy, 0, 1);
+          if (typeof pair.active1Idx === 'number' && statsCopy[pair.active1Idx]) {
+            statsCopy[pair.active1Idx] = { ...statsCopy[pair.active1Idx], yetToBat: false, wicketType: statsCopy[pair.active1Idx].wicketType || 'not out' };
+          }
+          if (typeof pair.active2Idx === 'number' && statsCopy[pair.active2Idx]) {
+            statsCopy[pair.active2Idx] = { ...statsCopy[pair.active2Idx], yetToBat: false, wicketType: statsCopy[pair.active2Idx].wicketType || 'not out' };
+          }
+          next.battingStats = statsCopy;
+          next.activeBatsman1Idx = pair.active1Idx;
+          next.activeBatsman2Idx = pair.active2Idx;
+          next.onStrikeIdx = 0;
+        } else {
+          const newList = nextIsT2 ? (prev.playerList2 || []) : (prev.playerList1 || []);
+          if (newList.length > 0) {
+            next.battingStats = newList.map((name, idx) => ({
+              name, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: idx > 1, wicketType: idx <= 1 ? 'not out' : undefined
+            }));
+            next.activeBatsman1Idx = 0;
+            next.activeBatsman2Idx = 1;
+            next.onStrikeIdx = 0;
+          }
+        }
+        next.liveBowler = undefined;
+        next.liveBowlerStats = undefined;
+      }
+
+      if (nextIsT2) {
+        next.team2Score = formattedIncomingScore;
+      } else {
+        next.team1Score = formattedIncomingScore;
       }
       return next;
     });
@@ -11194,16 +11470,34 @@ export default function App() {
     if (editingPlayerIdx === null) return;
     
     setMatch(prev => {
+      const bpo = prev.format === '100' ? 5 : 6;
       const isT2Bat = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
       const baseActive = selectFresherBattingStats(prev.battingStats, isT2Bat ? prev.team2BattingStats : prev.team1BattingStats);
       const stats = baseActive.map(p => ({ ...p }));
+      const rawFallbackList = isT2Bat ? (prev.playerList2 || []) : (prev.playerList1 || []);
+      while (stats.length <= editingPlayerIdx) {
+        const idx = stats.length;
+        stats.push({
+          name: rawFallbackList[idx] || `Batter ${idx + 1}`,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          isOut: false,
+          yetToBat: idx !== editingPlayerIdx,
+          wicketType: idx === editingPlayerIdx ? 'not out' : 'yet to bat',
+        });
+      }
+
+      const wasOut = Boolean(stats[editingPlayerIdx]?.isOut);
+      const nowOut = Boolean(tempEditPlayer.isOut);
       const cleanEditedName = String(tempEditPlayer.name || '').replace(/\*+$/, '').trim();
       stats[editingPlayerIdx] = {
         ...stats[editingPlayerIdx],
         ...tempEditPlayer,
         name: cleanEditedName || tempEditPlayer.name,
         yetToBat: false,
-        wicketType: tempEditPlayer.isOut ? (tempEditPlayer.wicketType || 'out') : 'not out'
+        wicketType: nowOut ? (tempEditPlayer.wicketType && tempEditPlayer.wicketType !== 'not out' ? tempEditPlayer.wicketType : 'out') : 'not out'
       };
       const updatedPList1 = !isT2Bat && prev.playerList1 && editingPlayerIdx < prev.playerList1.length && cleanEditedName
         ? prev.playerList1.map((n, i) => (i === editingPlayerIdx ? cleanEditedName : n))
@@ -11211,6 +11505,33 @@ export default function App() {
       const updatedPList2 = isT2Bat && prev.playerList2 && editingPlayerIdx < prev.playerList2.length && cleanEditedName
         ? prev.playerList2.map((n, i) => (i === editingPlayerIdx ? cleanEditedName : n))
         : prev.playerList2;
+
+      const maxWkts = prev.maxWickets ?? 10;
+      let nextWickets = prev.wickets;
+      if (!wasOut && nowOut) {
+        nextWickets = Math.min(maxWkts, (prev.wickets || 0) + 1);
+      } else if (wasOut && !nowOut) {
+        nextWickets = Math.max(0, (prev.wickets || 0) - 1);
+      }
+
+      if (nowOut && nextWickets < maxWkts) {
+        const waitingExists = stats.some((p, i) => i !== editingPlayerIdx && !p.isOut && p.yetToBat !== false);
+        const nonOutActiveCount = stats.filter(p => !p.isOut && p.yetToBat === false).length;
+        if (!waitingExists && nonOutActiveCount < 2 && stats.length < 11) {
+          const usedKeys = new Set(stats.map(p => normalizePlayerNameKey(p.name)));
+          const candidateName = rawFallbackList.find(n => n && !usedKeys.has(normalizePlayerNameKey(n)));
+          stats.push({
+            name: candidateName || `Batter ${stats.length + 1}`,
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            isOut: false,
+            yetToBat: false,
+            wicketType: 'not out',
+          });
+        }
+      }
 
       const resolvedPair = resolveActiveBatterIndices(stats, prev.activeBatsman1Idx, prev.activeBatsman2Idx);
       if (typeof resolvedPair.active1Idx === 'number' && stats[resolvedPair.active1Idx]) {
@@ -11223,8 +11544,13 @@ export default function App() {
       if (nextStrike === 1 && resolvedPair.active2Idx === null && resolvedPair.active1Idx !== null) nextStrike = 0;
       else if (nextStrike === 0 && resolvedPair.active1Idx === null && resolvedPair.active2Idx !== null) nextStrike = 1;
 
+      const updatedFormattedScore = `${prev.score}/${nextWickets} (${Math.floor((prev.balls || 0) / bpo)}.${(prev.balls || 0) % bpo})`;
+
       return {
         ...prev,
+        wickets: nextWickets,
+        team1Score: !isT2Bat && nextWickets !== prev.wickets ? updatedFormattedScore : prev.team1Score,
+        team2Score: isT2Bat && nextWickets !== prev.wickets ? updatedFormattedScore : prev.team2Score,
         battingStats: stats,
         team1BattingStats: !isT2Bat ? stats : prev.team1BattingStats,
         team2BattingStats: isT2Bat ? stats : prev.team2BattingStats,
@@ -11287,6 +11613,8 @@ export default function App() {
       let nextActive2 = prev.activeBatsman2Idx;
       let nextOnStrikeIdx = prev.onStrikeIdx;
       const nextLiveRecentBalls = [...(prev.liveRecentBalls || [])];
+      const nextTeamBowlingList = ((isT2Bat ? prev.team2BowlingStats : prev.team1BowlingStats) || []).map(bw => ({ ...bw }));
+      let nextLiveBowlerStats = prev.liveBowlerStats ? { ...prev.liveBowlerStats } : undefined;
       
       for (let i = 0; i < actualCount; i++) {
         const event = currentHistory[0];
@@ -11312,10 +11640,41 @@ export default function App() {
 
           if (event.isWicket) {
              striker.isOut = false;
-             striker.wicketType = undefined;
+             striker.wicketType = 'not out';
           }
           
           nextBattingStats[event.strikerIdx] = striker;
+        }
+
+        // Roll back bowler stats for undone non-bulk delivery
+        if (event.type !== 'bulk_over') {
+          const bowlerRunsToRevert = (!event.isBye && !event.isLegBye) ? (event.runs || 0) : 0;
+          const bowlerBallsToRevert = (event.type === 'wide' || event.type === 'noball' || event.isWide || event.isNoBall) ? 0 : 1;
+          const bowlerWktToRevert = (event.isWicket && !/run\s*out|retired/i.test(String(event.wicketType || ''))) ? 1 : 0;
+          const targetBowlerKey = normalizePlayerNameKey(event.bowlerName || nextLiveBowlerStats?.name || prev.liveBowler);
+
+          const revertBowlerObj = (bw: BowlerStats): BowlerStats => {
+            const curBalls = typeof bw.balls === 'number' ? bw.balls : (() => {
+              const parts = String(bw.overs || '0').split('.');
+              return (parseInt(parts[0], 10) || 0) * bpo + (parseInt(parts[1], 10) || 0);
+            })();
+            const nextBalls = Math.max(0, curBalls - bowlerBallsToRevert);
+            const nextRuns = Math.max(0, (bw.runs || 0) - bowlerRunsToRevert);
+            const nextWkts = Math.max(0, (bw.wickets || 0) - bowlerWktToRevert);
+            const nextOv = `${Math.floor(nextBalls / bpo)}.${nextBalls % bpo}`;
+            const nextEcon = nextBalls > 0 ? ((nextRuns / nextBalls) * bpo).toFixed(2) : '0.00';
+            return { ...bw, balls: nextBalls, runs: nextRuns, wickets: nextWkts, overs: nextOv, econ: nextEcon, economy: nextEcon };
+          };
+
+          if (nextLiveBowlerStats && (!targetBowlerKey || normalizePlayerNameKey(nextLiveBowlerStats.name) === targetBowlerKey)) {
+            nextLiveBowlerStats = revertBowlerObj(nextLiveBowlerStats);
+          }
+          const bIdx = targetBowlerKey
+            ? nextTeamBowlingList.findIndex(b => normalizePlayerNameKey(b.name) === targetBowlerKey)
+            : (nextTeamBowlingList.length > 0 ? nextTeamBowlingList.length - 1 : -1);
+          if (bIdx !== -1 && nextTeamBowlingList[bIdx]) {
+            nextTeamBowlingList[bIdx] = revertBowlerObj(nextTeamBowlingList[bIdx]);
+          }
         }
 
         if (typeof event.active1Idx !== 'undefined') nextActive1 = event.active1Idx;
@@ -11332,16 +11691,23 @@ export default function App() {
       const safeWickets = Math.max(0, currentWickets);
       const safeBalls = Math.max(0, currentBalls);
       const updatedTeamScoreStr = `${safeScore}/${safeWickets} (${Math.floor(safeBalls / bpo)}.${safeBalls % bpo})`;
+      const undoneFromFinished = prev.isFinished && safeBalls < (prev.maxOvers || 20) * bpo && safeWickets < (prev.maxWickets ?? 10);
       
       return {
         ...prev,
         score: safeScore,
         wickets: safeWickets,
         balls: safeBalls,
+        isFinished: undoneFromFinished ? false : prev.isFinished,
+        finishedAt: undoneFromFinished ? undefined : prev.finishedAt,
+        sectionOverride: undoneFromFinished ? 'live' : prev.sectionOverride,
         history: currentHistory,
         liveRecentBalls: nextLiveRecentBalls,
         liveRecentOvers: undefined,
         liveBallEvent: nextLiveRecentBalls.length > 0 ? nextLiveRecentBalls[nextLiveRecentBalls.length - 1] : undefined,
+        liveBowlerStats: nextLiveBowlerStats,
+        team1BowlingStats: !isT2Bat && nextTeamBowlingList.length > 0 ? nextTeamBowlingList : prev.team1BowlingStats,
+        team2BowlingStats: isT2Bat && nextTeamBowlingList.length > 0 ? nextTeamBowlingList : prev.team2BowlingStats,
         team1Score: !isT2Bat ? updatedTeamScoreStr : prev.team1Score,
         team2Score: isT2Bat ? updatedTeamScoreStr : prev.team2Score,
         team1BattingStats: !isT2Bat ? nextBattingStats : prev.team1BattingStats,
@@ -11381,10 +11747,16 @@ export default function App() {
       ...prev,
       team1: prev.team2,
       team2: prev.team1,
+      teams: [prev.team2, prev.team1],
+      name: `${prev.team2} vs ${prev.team1}`,
       team1Score: prev.team2Score,
       team2Score: prev.team1Score,
       playerList1: prev.playerList2,
       playerList2: prev.playerList1,
+      team1BattingStats: prev.team2BattingStats,
+      team2BattingStats: prev.team1BattingStats,
+      team1BowlingStats: prev.team2BowlingStats,
+      team2BowlingStats: prev.team1BowlingStats,
       isSwapped: !prev.isSwapped
     }));
     toast.info(lang === 'bn' ? 'টিম পরিবর্তন করা হয়েছে' : 'Teams swapped');
@@ -14613,6 +14985,7 @@ export default function App() {
                               onOpenSyncModal={() => setIsLiveMatchModalOpen(true)}
                               onFetchLive={fetchLiveMatchData}
                               onOpenAdmin={() => setIsLinksModalOpen(true)}
+                              onTriggerCelebration={triggerCelebration}
                               lang={lang}
                             />
                           </div>
@@ -14694,6 +15067,7 @@ export default function App() {
                               }
                               onDeleteMatch={() => deleteMatch(match.id)}
                               onOpenPlayerProfile={(name, team) => setPlayerProfileTarget({ name, team })}
+                              onTriggerCelebration={triggerCelebration}
                               resolvedBattingInfo={resolveCricketMatchTeamsAndScores(match, isUpcomingMatch)}
                             />
                           </div>
@@ -18917,7 +19291,12 @@ export default function App() {
                               if (e.key === 'Enter') {
                                 const o = parseInt(overInput) || 0;
                                 const b = parseInt(ballInput) || 0;
-                                setMatch(prev => ({ ...prev, balls: (o * ballsPerOver) + (b % ballsPerOver) }));
+                                const nextB = (o * ballsPerOver) + (b % ballsPerOver);
+                                setMatch(prev => {
+                                  const isT2 = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+                                  const fmt = `${prev.score}/${prev.wickets} (${Math.floor(nextB / ballsPerOver)}.${nextB % ballsPerOver})`;
+                                  return { ...prev, balls: nextB, team1Score: !isT2 ? fmt : prev.team1Score, team2Score: isT2 ? fmt : prev.team2Score };
+                                });
                                 setEditingOversLocation(null);
                                 setIsMilestoneRotationPaused(false);
                               }
@@ -18944,7 +19323,12 @@ export default function App() {
                               if (e.key === 'Enter') {
                                 const o = parseInt(overInput) || 0;
                                 const b = parseInt(ballInput) || 0;
-                                setMatch(prev => ({ ...prev, balls: (o * ballsPerOver) + (b % ballsPerOver) }));
+                                const nextB = (o * ballsPerOver) + (b % ballsPerOver);
+                                setMatch(prev => {
+                                  const isT2 = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+                                  const fmt = `${prev.score}/${prev.wickets} (${Math.floor(nextB / ballsPerOver)}.${nextB % ballsPerOver})`;
+                                  return { ...prev, balls: nextB, team1Score: !isT2 ? fmt : prev.team1Score, team2Score: isT2 ? fmt : prev.team2Score };
+                                });
                                 setEditingOversLocation(null);
                                 setIsMilestoneRotationPaused(false);
                               }
@@ -18963,7 +19347,12 @@ export default function App() {
                           onClick={() => {
                             const o = parseInt(overInput) || 0;
                             const b = parseInt(ballInput) || 0;
-                            setMatch(prev => ({ ...prev, balls: (o * ballsPerOver) + (b % ballsPerOver) }));
+                            const nextB = (o * ballsPerOver) + (b % ballsPerOver);
+                            setMatch(prev => {
+                              const isT2 = areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team2) && !areCricketTeamsSame(prev.battingTeam || prev.team1, prev.team1);
+                              const fmt = `${prev.score}/${prev.wickets} (${Math.floor(nextB / ballsPerOver)}.${nextB % ballsPerOver})`;
+                              return { ...prev, balls: nextB, team1Score: !isT2 ? fmt : prev.team1Score, team2Score: isT2 ? fmt : prev.team2Score };
+                            });
                             setEditingOversLocation(null);
                             setIsMilestoneRotationPaused(false);
                           }}
@@ -23096,6 +23485,7 @@ export default function App() {
         onClose={() => setIsOverScoresModalOpen(false)}
         onGoHome={goHome}
         lang={lang}
+        format={match.format}
         team1Name={match.team1 || 'HE'}
         totalRuns={match.firstInningsTotalScore || match.firstInningsScore || ''}
         onUpdateTotalRuns={handleSaveT1TotalScore}

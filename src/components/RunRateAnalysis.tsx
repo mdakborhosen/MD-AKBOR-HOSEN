@@ -74,8 +74,8 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
   const [isSettingTarget, setIsSettingTarget] = useState(false);
   const chartRef = useRef<HTMLDivElement>(null);
 
-  const ballsPerOver = 6;
-  const maxOvers = match.maxOvers || 20;
+  const ballsPerOver = match.format === '100' ? 5 : 6;
+  const maxOvers = match.maxOvers || (match.format === '10' ? 10 : match.format === '50' ? 50 : 20);
   const totalCompletedOvers = Math.floor(match.balls / ballsPerOver);
   const ballsInCurrentOver = match.balls % ballsPerOver;
   const currentOversDecimal = totalCompletedOvers + ballsInCurrentOver / ballsPerOver;
@@ -113,27 +113,25 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
       isProjected?: boolean;
     }> = [];
 
-    // Check if we have detailed history
     const historyEvents = Array.isArray(match.history) ? [...match.history].reverse() : [];
-    
-    // Group history by over if available
     const runsPerOverMap: Record<number, number> = {};
     const wicketsPerOverMap: Record<number, number> = {};
 
     if (historyEvents.length > 0) {
       historyEvents.forEach(ev => {
         const b = ev.totalBallsAtEvent || ev.balls || 0;
-        const ovNum = Math.floor((b - 1) / ballsPerOver) + 1;
+        const ovNum = b > 0 ? Math.floor((b - 1) / ballsPerOver) + 1 : 1;
         if (ovNum > 0) {
           runsPerOverMap[ovNum] = (runsPerOverMap[ovNum] || 0) + (ev.runs || 0);
-          if (ev.type === 'wicket' || ev.isWicket) {
+          if (ev.type === 'bulk_over' && (ev.bulkWickets || 0) > 0) {
+            wicketsPerOverMap[ovNum] = (wicketsPerOverMap[ovNum] || 0) + (ev.bulkWickets || 0);
+          } else if (ev.type === 'wicket' || ev.isWicket) {
             wicketsPerOverMap[ovNum] = (wicketsPerOverMap[ovNum] || 0) + 1;
           }
         }
       });
     }
 
-    // Determine how many overs to generate
     const currentOverCount = Math.max(1, Math.ceil(currentOversDecimal));
     let runningRuns = 0;
     let runningWickets = 0;
@@ -148,28 +146,25 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
         if (runsPerOverMap[ov] !== undefined) {
           runsThisOver = runsPerOverMap[ov];
           wktsThisOver = wicketsPerOverMap[ov] || 0;
-        } else {
-          // Approximate smooth realistic distribution summing to match.score
-          // e.g. earlier overs average around CRR
-          const progressWeight = ov / currentOverCount;
-          const portion = match.score / currentOverCount;
-          // Add realistic variance based on over
-          const variance = Math.sin(ov * 1.5) * 2;
-          runsThisOver = Math.max(1, Math.round(portion + variance));
+        } else if (match.score > 0) {
+          const targetCum = Math.round((match.score * ov) / currentOverCount);
+          runsThisOver = Math.max(0, targetCum - runningRuns);
         }
 
         runningRuns += runsThisOver;
         if (ov === currentOverCount && runningRuns > match.score) {
           runsThisOver = Math.max(0, runsThisOver - (runningRuns - match.score));
           runningRuns = match.score;
+        } else if (ov === currentOverCount && runningRuns < match.score && Object.keys(runsPerOverMap).length === 0) {
+          runsThisOver += (match.score - runningRuns);
+          runningRuns = match.score;
         }
 
-        // Distribute wickets
-        if (match.wickets > 0 && runningWickets < match.wickets) {
-          if (ov === 3 || ov === 8 || ov === 14 || ov === currentOverCount) {
-            wktsThisOver = 1;
-            runningWickets++;
-          }
+        if (wktsThisOver > 0) {
+          runningWickets += wktsThisOver;
+        } else if (ov === currentOverCount && match.wickets > 0 && runningWickets < match.wickets) {
+          wktsThisOver = match.wickets - runningWickets;
+          runningWickets = match.wickets;
         }
       }
 

@@ -185,8 +185,11 @@ export const GoogleCalendarModal: React.FC<GoogleCalendarModalProps> = ({
       const now = new Date();
       const end = new Date(now.getTime() + 2 * 60 * 60 * 1000);
 
+      const activeBpo = activeMatch.format === '100' ? 5 : 6;
+      const activeBalls = activeMatch.balls || 0;
+      const activeOvStr = `${Math.floor(activeBalls / activeBpo)}.${activeBalls % activeBpo}`;
       const summaryText = `🏏 Match Result: ${activeMatch.team1} vs ${activeMatch.team2}`;
-      const desc = `Match Highlights:\nBatting Team: ${activeMatch.battingTeam}\nScore: ${activeMatch.score}/${activeMatch.wickets} (${(activeMatch.balls / 6).toFixed(1)} ov)\nTotal Overs: ${activeMatch.maxOvers}\nRecorded in Cricket Score Master.`;
+      const desc = `Match Highlights:\nBatting Team: ${activeMatch.battingTeam}\nScore: ${activeMatch.score}/${activeMatch.wickets} (${activeOvStr} ov)\nTotal Overs: ${activeMatch.maxOvers}\nRecorded in Cricket Score Master.`;
 
       const created = await createGoogleCalendarEvent(accessToken, {
         summary: summaryText,

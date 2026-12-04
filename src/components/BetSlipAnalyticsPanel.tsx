@@ -171,7 +171,7 @@ export const BetSlipAnalyticsPanel: React.FC<BetSlipAnalyticsPanelProps> = ({
             {lang === 'bn' ? 'প্রতি স্লিপ অনুযায়ী লাভ/ক্ষতি' : 'Slip-by-Slip Profit & Loss'}
           </div>
           <div className="h-44 w-full">
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <BarChart data={analytics.slipBars} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                 <XAxis dataKey="name" tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />

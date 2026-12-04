@@ -14,6 +14,7 @@ export type CelebrationType =
   | 'five_wickets'
   | 'ten_wickets'
   | 'milestone_runs'
+  | 'goal'
   | 'run'
   | 'dot'
   | 'extra'
@@ -36,6 +37,52 @@ export interface CelebrationState {
   bowlerName?: string;
   subLabel?: string;
   eventKey?: string;
+}
+
+export function detectFootballCelebration(
+  prev: MatchState,
+  next: MatchState,
+  lang: 'en' | 'bn'
+): CelebrationState | null {
+  if (!prev || !next || prev.id !== next.id) return null;
+  if (next.sport !== 'football') return null;
+
+  const p1 = prev.footballScore1 ?? 0;
+  const p2 = prev.footballScore2 ?? 0;
+  const n1 = next.footballScore1 ?? 0;
+  const n2 = next.footballScore2 ?? 0;
+
+  // Ignore undo/reset
+  if (n1 < p1 || n2 < p2) return null;
+  // Ignore massive cold hydration
+  if (n1 - p1 > 2 || n2 - p2 > 2) return null;
+
+  const team1Scored = n1 > p1;
+  const team2Scored = n2 > p2;
+  if (!team1Scored && !team2Scored) return null;
+
+  const scoringTeam = team1Scored ? (next.team1 || 'Home') : (next.team2 || 'Away');
+  const goals = Array.isArray(next.footballGoals) ? next.footballGoals : [];
+  const latestGoal = goals.length > (prev.footballGoals?.length || 0) ? goals[goals.length - 1] : undefined;
+  const scorerText = latestGoal?.player
+    ? `${latestGoal.player}${latestGoal.minute ? ` (${latestGoal.minute})` : ''}`
+    : undefined;
+  const scoreSummary = `${next.team1 || 'T1'} ${n1} - ${n2} ${next.team2 || 'T2'}`;
+
+  return {
+    type: 'goal',
+    visible: true,
+    showAnimation: true,
+    teamName: scoringTeam,
+    playerName: scorerText,
+    totalScore: scoreSummary,
+    subLabel: scorerText
+      ? `${scoringTeam} · ${scorerText} · ${n1}-${n2}`
+      : lang === 'bn'
+        ? `${scoringTeam} গোল করেছে · ${n1}-${n2}`
+        : `${scoringTeam} scores! · ${n1}-${n2}`,
+    eventKey: `goal-${next.id}-${n1}-${n2}-${goals.length}`
+  };
 }
 
 function normalizeName(name?: string | null): string {
@@ -578,11 +625,19 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const safeNow = typeof now === 'number' && Number.isFinite(now) ? now : performance.now();
       const rawElapsed = Number.isFinite(safeNow - startTime) ? (safeNow - startTime) / 1000 : 0;
-      const elapsed = Math.max(0, rawElapsed);
-      const loopDur = type === 'hat_trick' || type === 'five_wickets' || type === 'ten_wickets' || type === 'milestone_runs' ? 3.8 : 2.6;
-      const p = loopDur > 0 ? Math.max(0, Math.min(0.999999, (elapsed % loopDur) / loopDur)) : 0;
+      const elapsed = prefersReducedMotion ? 0.5 : Math.max(0, rawElapsed);
+      const loopDur = type === 'hat_trick' || type === 'five_wickets' || type === 'ten_wickets' || type === 'milestone_runs' || type === 'goal' ? 3.8 : 2.6;
+      const p = prefersReducedMotion
+        ? 0.65
+        : loopDur > 0
+          ? Math.max(0, Math.min(0.999999, (elapsed % loopDur) / loopDur))
+          : 0;
 
       // 1. Stadium turf / night sky gradient backdrop
       const bgRadius = Math.max(20, w * 0.72);
@@ -594,6 +649,10 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
       } else if (type === 'six') {
         bgGrad.addColorStop(0, '#4c1d95');
         bgGrad.addColorStop(0.65, '#1e1b4b');
+        bgGrad.addColorStop(1, '#020617');
+      } else if (type === 'goal') {
+        bgGrad.addColorStop(0, '#1e3a8a');
+        bgGrad.addColorStop(0.65, '#091a3a');
         bgGrad.addColorStop(1, '#020617');
       } else if (type === 'milestone_runs') {
         bgGrad.addColorStop(0, '#78350f');
@@ -871,6 +930,61 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
           burstFired2 = false;
           burstFired3 = false;
         }
+      } else if (type === 'goal') {
+        // Football goalframe + net + rocket strike
+        const goalW = w * 0.52;
+        const goalH = h * 0.44;
+        const gx = (w - goalW) * 0.5;
+        const gy = h * 0.24;
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 1;
+        for (let nx = gx + 12; nx < gx + goalW; nx += 14) {
+          ctx.beginPath();
+          ctx.moveTo(nx, gy);
+          ctx.lineTo(nx, gy + goalH);
+          ctx.stroke();
+        }
+        for (let ny = gy + 12; ny < gy + goalH; ny += 12) {
+          ctx.beginPath();
+          ctx.moveTo(gx, ny);
+          ctx.lineTo(gx + goalW, ny);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(gx, gy + goalH);
+        ctx.lineTo(gx, gy);
+        ctx.lineTo(gx + goalW, gy);
+        ctx.lineTo(gx + goalW, gy + goalH);
+        ctx.stroke();
+
+        const tp = Math.max(0, Math.min(1, p / 0.55));
+        const bx = w * 0.18 + (w * 0.52 - w * 0.18) * tp;
+        const by = h * 0.84 + (gy + goalH * 0.42 - h * 0.84) * tp - Math.sin(tp * Math.PI) * 18;
+        if (Number.isFinite(bx) && Number.isFinite(by) && tp > 0.01) {
+          const shotGrad = ctx.createLinearGradient(w * 0.18, h * 0.84, bx, by);
+          shotGrad.addColorStop(0, 'rgba(59,130,246,0)');
+          shotGrad.addColorStop(1, 'rgba(96,165,250,0.95)');
+          ctx.strokeStyle = shotGrad;
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.moveTo(w * 0.18, h * 0.84);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(bx, by, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        if (p >= 0.52 && !burstFired1) {
+          burstFired1 = true;
+          spawnBurst(w * 0.5, gy + goalH * 0.45, 34, ['#60a5fa', '#fbbf24', '#34d399', '#ffffff'], 5);
+        }
+        if (p < 0.15) burstFired1 = false;
       }
 
       // Render physics particles
@@ -950,7 +1064,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
     celebration.type === 'hat_trick' ||
     celebration.type === 'five_wickets' ||
     celebration.type === 'ten_wickets' ||
-    celebration.type === 'milestone_runs';
+    celebration.type === 'milestone_runs' ||
+    celebration.type === 'goal';
   const durationSec = isMajorMilestone ? 4.2 : 2.8;
 
   const getTheme = () => {
@@ -1020,6 +1135,17 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
           chipBg: 'bg-amber-500/20 border-amber-400/50 text-amber-100',
           particleColor: 'bg-amber-300',
           barColor: 'bg-amber-400'
+        };
+      case 'goal':
+        return {
+          ringBorder: 'border-blue-400/75',
+          cardBorder: 'border-blue-500/50',
+          glowColor: 'shadow-[0_0_90px_rgba(59,130,246,0.55)]',
+          gradientText: 'from-sky-100 via-blue-300 to-cyan-400',
+          accentBg: 'bg-blue-500',
+          chipBg: 'bg-blue-500/20 border-blue-400/50 text-blue-100',
+          particleColor: 'bg-sky-400',
+          barColor: 'bg-blue-400'
         };
       case 'wicket':
       default:
@@ -1339,6 +1465,20 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
       );
     }
 
+    if (celebration.type === 'goal') {
+      return (
+        <div className="relative z-10 flex flex-col items-center gap-2">
+          <motion.div
+            animate={{ scale: [1, 1.15, 1], rotate: [0, 8, -8, 0] }}
+            transition={{ duration: 0.7, repeat: Infinity }}
+            className="text-5xl drop-shadow-[0_0_24px_rgba(96,165,250,0.85)]"
+          >
+            ⚽
+          </motion.div>
+        </div>
+      );
+    }
+
     return <UserMinus size={56} className="relative z-10 text-red-500" />;
   };
 
@@ -1350,6 +1490,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
         return t.celebrationSix;
       case 'wicket':
         return t.celebrationWicket;
+      case 'goal':
+        return lang === 'bn' ? 'গোল!' : 'GOAL!';
       case 'hat_trick':
         return lang === 'bn' ? 'হ্যাটট্রিক!' : 'HAT-TRICK!';
       case 'five_wickets':
@@ -1377,6 +1519,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
         return lang === 'bn' ? 'ম্যাক্সিমাম রিপ্লে' : 'MAXIMUM REPLAY';
       case 'wicket':
         return lang === 'bn' ? 'উইকেটের পতন' : 'WICKET FALLS';
+      case 'goal':
+        return lang === 'bn' ? 'গোল হাইলাইট' : 'GOAL REPLAY';
       case 'hat_trick':
         return lang === 'bn' ? 'ঐতিহাসিক হ্যাটট্রিক' : 'TRIPLE STRIKE';
       case 'five_wickets':
@@ -1441,7 +1585,7 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
               type="button"
               onClick={onDismiss}
               aria-label={lang === 'bn' ? 'বন্ধ করুন' : 'Dismiss'}
-              className="pointer-events-auto absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="pointer-events-auto absolute top-2.5 right-2.5 z-20 min-w-[40px] min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               <X size={16} />
             </button>
@@ -1482,9 +1626,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
                 aria-hidden="true"
               />
 
-              {/* Top-left Live Telemetry Tag inside video frame */}
-              <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-black/55 border border-white/15 backdrop-blur-xs">
-                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+              {/* Top-left Broadcast Tag inside video frame */}
+              <div className="absolute top-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-black/55 border border-white/15 backdrop-blur-xs">
                 <span className="text-[9px] font-mono font-black tracking-wider text-white/90 uppercase">
                   {lang === 'bn' ? 'হাইলাইট ক্লিপ' : 'BROADCAST CAM'}
                 </span>

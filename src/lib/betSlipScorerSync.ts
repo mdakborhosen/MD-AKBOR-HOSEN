@@ -1251,21 +1251,32 @@ export function syncAllSlipCardsWithMatches(
     });
 
     const cardHadNewLoss = newlySettled.some(item => item.cardId === card.id && item.outcome === 'Lost');
+    let clearedManualLinkOnLoss = false;
     const finalEvents = cardHadNewLoss
-      ? nextEvents.map(ev => (ev.manuallyLinkedInLostSlip ? { ...ev, manuallyLinkedInLostSlip: undefined } : ev))
+      ? nextEvents.map(ev => {
+          if (ev.manuallyLinkedInLostSlip) {
+            clearedManualLinkOnLoss = true;
+            return { ...ev, manuallyLinkedInLostSlip: undefined };
+          }
+          return ev;
+        })
       : nextEvents;
 
-    const nextSlip = recalculateBetSlipSummary({
-      ...card.slipData,
-      events: finalEvents
-    });
+    const slipInput =
+      cardEventsChanged || clearedManualLinkOnLoss
+        ? { ...card.slipData, events: finalEvents }
+        : card.slipData;
+    const nextSlip = recalculateBetSlipSummary(slipInput);
 
-    if (!cardEventsChanged && nextSlip === card.slipData) return card;
+    if (!cardEventsChanged && !clearedManualLinkOnLoss && nextSlip === card.slipData) {
+      return card;
+    }
     hasChanges = true;
 
+    const nextAmount = String(nextSlip.stake).replace(/\s*[A-Za-z]+$/, '').trim() || nextSlip.stake;
     return {
       ...card,
-      amount: String(nextSlip.stake).replace(/\s*[A-Za-z]+$/, '').trim() || nextSlip.stake,
+      amount: nextAmount,
       slipData: nextSlip
     };
   });

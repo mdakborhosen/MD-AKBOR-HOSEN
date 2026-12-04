@@ -1,12 +1,19 @@
 import { BowlerStats, PlayerStats } from '../types';
 
+export function isRawUnmappedCodeString(name?: string): boolean {
+  const clean = String(name || '').replace(/\*+$/, '').trim();
+  if (!clean) return false;
+  if (clean === '[object Object]') return true;
+  return /^[A-Z0-9]{1,4}$/.test(clean) || (clean.length <= 4 && /\d/.test(clean) && /^[A-Za-z0-9]{1,4}$/.test(clean));
+}
+
 export function isUnmappedPlayerCode(p?: Partial<PlayerStats> | null): boolean {
   if (!p) return false;
   return Boolean(
     p.yetToBat &&
       (p.runs || 0) === 0 &&
       (p.balls || 0) === 0 &&
-      /^[A-Z0-9]{1,4}$/i.test((p.name || '').trim())
+      isRawUnmappedCodeString(p.name)
   );
 }
 
@@ -61,6 +68,100 @@ export function selectFresherBattingStats(
   if (hasPrimary) return primary!;
   if (hasDedicated) return dedicated!;
   return [];
+}
+
+function isPlaceholderBatterName(name?: string): boolean {
+  const clean = String(name || '').trim();
+  return !clean || /^(?:.*\bPlayer\s+\d+|.*প্লেয়ার\s+\d+|Batter\s+\d+|Batsman)$/i.test(clean);
+}
+
+export function mergeBattingStatsListsMonotonic(
+  existing?: PlayerStats[],
+  incoming?: PlayerStats[]
+): PlayerStats[] | undefined {
+  if (!Array.isArray(incoming) || incoming.length === 0) {
+    return existing;
+  }
+  if (!Array.isArray(existing) || existing.length === 0) {
+    return incoming.map((p) => ({
+      ...p,
+      name: String(p.name || '').replace(/\*+$/, '').trim(),
+      yetToBat: (p.isOut || (p.runs || 0) > 0 || (p.balls || 0) > 0 || p.wicketType === 'not out')
+        ? false
+        : Boolean(p.yetToBat),
+    }));
+  }
+
+  const merged: PlayerStats[] = incoming
+    .filter((p) => p && String(p.name || '').trim() && !isUnmappedPlayerCode(p))
+    .map((p) => ({
+      ...p,
+      name: String(p.name || '').replace(/\*+$/, '').trim(),
+      yetToBat: (p.isOut || (p.runs || 0) > 0 || (p.balls || 0) > 0 || p.wicketType === 'not out')
+        ? false
+        : Boolean(p.yetToBat),
+    }));
+
+  for (const prev of existing) {
+    if (!prev || isUnmappedPlayerCode(prev)) continue;
+    const key = normalizePlayerNameKey(prev.name);
+    if (!key) continue;
+
+    const prevRuns = Math.max(0, Number(prev.runs) || 0);
+    const prevBalls = Math.max(0, Number(prev.balls) || 0);
+    const prevFours = Math.max(0, Number(prev.fours) || 0);
+    const prevSixes = Math.max(0, Number(prev.sixes) || 0);
+    const prevStarted = Boolean(prev.isOut || prevRuns > 0 || prevBalls > 0 || prev.yetToBat === false || prev.wicketType === 'not out');
+
+    const idx = merged.findIndex((m) => normalizePlayerNameKey(m.name) === key);
+    if (idx !== -1) {
+      const cur = merged[idx];
+      const curRuns = Math.max(0, Number(cur.runs) || 0);
+      const curBalls = Math.max(0, Number(cur.balls) || 0);
+      const curFours = Math.max(0, Number(cur.fours) || 0);
+      const curSixes = Math.max(0, Number(cur.sixes) || 0);
+      const mergedOut = Boolean(cur.isOut || prev.isOut);
+      const mergedActive = Boolean(
+        mergedOut ||
+        prevStarted ||
+        cur.yetToBat === false ||
+        curRuns > 0 ||
+        curBalls > 0 ||
+        cur.wicketType === 'not out'
+      );
+
+      let resolvedWicketType = cur.wicketType;
+      if (mergedOut) {
+        if (cur.wicketType && cur.wicketType !== 'not out' && cur.wicketType !== 'out' && cur.wicketType !== 'yet to bat') {
+          resolvedWicketType = cur.wicketType;
+        } else if (prev.wicketType && prev.wicketType !== 'not out' && prev.wicketType !== 'out' && prev.wicketType !== 'yet to bat') {
+          resolvedWicketType = prev.wicketType;
+        } else {
+          resolvedWicketType = cur.wicketType || prev.wicketType || 'out';
+        }
+      } else if (mergedActive) {
+        resolvedWicketType = 'not out';
+      }
+
+      merged[idx] = {
+        ...cur,
+        runs: Math.max(curRuns, prevRuns),
+        balls: Math.max(curBalls, prevBalls),
+        fours: Math.max(curFours, prevFours),
+        sixes: Math.max(curSixes, prevSixes),
+        isOut: mergedOut,
+        yetToBat: mergedActive ? false : Boolean(cur.yetToBat && prev.yetToBat),
+        wicketType: resolvedWicketType,
+      };
+    } else if (prevStarted && !isPlaceholderBatterName(prev.name)) {
+      merged.push({
+        ...prev,
+        yetToBat: false,
+      });
+    }
+  }
+
+  return merged.length > 0 ? merged : incoming;
 }
 
 export function resolveActiveBatterIndices(
@@ -161,7 +262,7 @@ export function mergeLiveBatsmenIntoStats(
       !cleanName ||
       cleanName === '[object Object]' ||
       cleanName === 'Batsman' ||
-      /^[A-Z0-9]{1,4}$/i.test(cleanName)
+      isRawUnmappedCodeString(cleanName)
     ) {
       continue;
     }
@@ -474,7 +575,7 @@ function getBowlerBallsFromStats(bw: BowlerStats, ballsPerOver: number): number 
 
 function isBogusShortBowlerName(name?: string): boolean {
   const clean = String(name || '').replace(/\*+$/, '').trim();
-  return !clean || clean === '[object Object]' || /^[A-Z0-9]{1,4}$/i.test(clean);
+  return !clean || isRawUnmappedCodeString(clean);
 }
 
 export function mergeBowlingStatsLists(

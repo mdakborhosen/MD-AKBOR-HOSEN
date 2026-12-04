@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Plus, Trash2, Check, Clock, ArrowLeft, Home } from 'lucide-react';
@@ -15,6 +15,7 @@ interface OverScoresManagerModalProps {
   overScores: Record<string, string>;
   onSaveOverScore: (overKey: string, scoreVal: string) => void;
   onDeleteOverScore: (overKey: string) => void;
+  format?: string;
 }
 
 export const OverScoresManagerModal: React.FC<OverScoresManagerModalProps> = ({
@@ -28,29 +29,30 @@ export const OverScoresManagerModal: React.FC<OverScoresManagerModalProps> = ({
   overScores,
   onSaveOverScore,
   onDeleteOverScore,
+  format,
 }) => {
-  const [editingTotal, setEditingTotal] = useState(String(totalRuns || 198));
+  const [editingTotal, setEditingTotal] = useState(String(totalRuns ?? ''));
   const [newOver, setNewOver] = useState('');
   const [newScore, setNewScore] = useState('');
   const [inlineEdits, setInlineEdits] = useState<Record<string, string>>({});
 
+  useEffect(() => {
+    setEditingTotal(String(totalRuns ?? ''));
+    setInlineEdits({});
+  }, [totalRuns, isOpen]);
+
   if (!isOpen) return null;
 
-  // Merge default known match milestones with any custom user saved entries
+  const bpo = format === '100' ? 5 : 6;
   const baseEntries: Record<string, string> = {
-    '2.2': '25/0',
-    '3.3': '24/0',
-    '16.0': '123/7',
-    '18.0': '141/8',
-    '20.0': String(totalRuns || '198'),
-    ...overScores,
+    ...(overScores || {}),
   };
 
   const sortedKeys = Object.keys(baseEntries).sort((a, b) => {
     const aParts = a.split('.');
     const bParts = b.split('.');
-    const aBalls = (parseInt(aParts[0], 10) || 0) * 6 + (parseInt(aParts[1], 10) || 0);
-    const bBalls = (parseInt(bParts[0], 10) || 0) * 6 + (parseInt(bParts[1], 10) || 0);
+    const aBalls = (parseInt(aParts[0], 10) || 0) * bpo + (parseInt(aParts[1], 10) || 0);
+    const bBalls = (parseInt(bParts[0], 10) || 0) * bpo + (parseInt(bParts[1], 10) || 0);
     return aBalls - bBalls;
   });
 
@@ -157,7 +159,11 @@ export const OverScoresManagerModal: React.FC<OverScoresManagerModalProps> = ({
 
         {/* Over-by-Over Table List */}
         <div className="flex-1 space-y-1.5 mt-3">
-          {sortedKeys.map(ovKey => {
+          {sortedKeys.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-700/60 rounded-xl">
+              {lang === 'bn' ? 'কোনো ওভার-বাই-ওভার স্কোর এখনো সেট করা হয়নি। উপরে নতুন ওভার যোগ করুন।' : 'No over-by-over checkpoints saved yet. Add one above.'}
+            </div>
+          ) : sortedKeys.map(ovKey => {
             const currentVal = inlineEdits[ovKey] !== undefined ? inlineEdits[ovKey] : baseEntries[ovKey];
             const isUserSaved = overScores && overScores[ovKey] !== undefined;
 

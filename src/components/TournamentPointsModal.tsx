@@ -114,7 +114,7 @@ export const TournamentPointsModal: React.FC<TournamentPointsModalProps> = ({
       const r1 = getOrCreate(t1);
       const r2 = getOrCreate(t2);
 
-      const curOvers = (m.balls || 0) / bpo || maxOv;
+      const curOvers = (m.balls && m.balls > 0) ? (m.balls / bpo) : (m.isFinished ? maxOv : 0);
       const t1Overs = t1Wkts >= (m.maxWickets || 10) ? maxOv : !t2Batting ? Math.min(maxOv, curOvers) : maxOv;
       const t2Overs = t2Wkts >= (m.maxWickets || 10) ? maxOv : t2Batting ? Math.min(maxOv, curOvers) : maxOv;
 

@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import { 
   Clock, Share2, Plus, Trash2, Edit3, Check, X, 
-  RefreshCw, Activity
+  RefreshCw, Activity, Film
 } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
 import { MatchState, FootballGoalEvent, FootballCardEvent, FootballStats, getShortTeamName } from '../types';
 import { MatchCountdownBadge } from './MatchCountdown';
+import { LiveMatchVideoAnimation } from './LiveMatchVideoAnimation';
+import type { CelebrationState } from './CricketCelebrationOverlay';
 import { toast } from 'sonner';
 
 interface FootballMatchArenaProps {
@@ -14,6 +17,7 @@ interface FootballMatchArenaProps {
   onOpenSyncModal: () => void;
   onFetchLive: (url?: string, isManual?: boolean) => void;
   onOpenAdmin?: () => void;
+  onTriggerCelebration?: (state: CelebrationState) => void;
   lang: 'en' | 'bn';
 }
 
@@ -33,6 +37,7 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
   onShareResult,
   onOpenSyncModal,
   onFetchLive,
+  onTriggerCelebration,
   lang
 }) => {
   const [isAddingGoal, setIsAddingGoal] = useState(false);
@@ -53,6 +58,7 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
 
   const [isEditingVenue, setIsEditingVenue] = useState(false);
   const [venueInput, setVenueInput] = useState(match.footballVenue || '');
+  const [showVideoAnimation, setShowVideoAnimation] = useState(false);
 
   const score1 = match.footballScore1 ?? 0;
   const score2 = match.footballScore2 ?? 0;
@@ -500,7 +506,19 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setShowVideoAnimation(prev => !prev)}
+              className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1 transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
+                showVideoAnimation
+                  ? 'bg-violet-600/35 border-violet-400/70 text-violet-100'
+                  : 'bg-violet-600/20 hover:bg-violet-600/35 border-violet-500/40 text-violet-300'
+              }`}
+            >
+              <Film size={11} />
+              <span>{lang === 'bn' ? 'ভিডিও এনিমেশন' : 'Video Animation'}</span>
+            </button>
             <button
               type="button"
               onClick={() => onFetchLive(match.liveMatchUrl, true)}
@@ -527,6 +545,17 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
           </div>
         </div>
       </div>
+
+      <AnimatePresence>
+        {showVideoAnimation && (
+          <LiveMatchVideoAnimation
+            match={match}
+            lang={lang}
+            onTriggerFullscreenCelebration={onTriggerCelebration}
+            onClose={() => setShowVideoAnimation(false)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* 2. Goal Timeline & Scorers Section (Matches Image 3) */}
       <div className="w-full rounded-[26px] bg-[#0d1323] border border-slate-800/90 p-4 sm:p-5 shadow-xl space-y-3 text-white">

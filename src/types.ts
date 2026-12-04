@@ -22,6 +22,7 @@ export type BallEvent = {
   active2Idx?: number | null;
   onStrikeIdx?: number;
   runsOnly?: number; // Runs without extra score
+  bowlerName?: string;
 };
 
 export type MilestoneEntry = {

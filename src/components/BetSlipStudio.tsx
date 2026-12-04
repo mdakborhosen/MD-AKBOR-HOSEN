@@ -337,34 +337,42 @@ export const BetSlipStudio: React.FC<BetSlipStudioProps> = ({
 
   const slip = activeCard?.slipData || emptySlipFallback;
 
+  const savedCardsRef = useRef(savedCards);
+  savedCardsRef.current = savedCards;
+
   const updateActiveSlip = (updater: (prev: BetSlipData) => BetSlipData) => {
-    setSavedCards(prevCards => {
-      if (prevCards.length === 0) {
-        const newNum = Math.floor(80000000000 + Math.random() * 10000000000).toString();
-        const baseSlip: BetSlipData = {
-          ... emptySlipFallback,
-          id: `slip-${Date.now()}`,
-          slipNumber: newNum,
-          stake: '500.00'
-        };
-        const updatedSlip = updater(baseSlip);
-        const cleanStake = String(updatedSlip.stake || '0.00').replace(/\s*[A-Za-z]+$/, '').trim() || updatedSlip.stake;
-        const createdCard: SavedSlipCard = {
-          id: `card-${Date.now()}`,
-          amount: cleanStake,
-          currency: 'BDT',
-          countBadge: updatedSlip.events.length || 1,
-          colorScheme: 'white',
-          slipData: {
-            ...updatedSlip,
-            stake: cleanStake
-          }
-        };
-        setActiveCardId(createdCard.id);
-        return [createdCard];
-      }
-      return prevCards.map(c => {
-        if (c.id === (activeCard?.id || activeCardId)) {
+    const currentCards = savedCardsRef.current;
+    if (currentCards.length === 0) {
+      const newNum = Math.floor(80000000000 + Math.random() * 10000000000).toString();
+      const baseSlip: BetSlipData = {
+        ...emptySlipFallback,
+        id: `slip-${Date.now()}`,
+        slipNumber: newNum,
+        stake: '500.00'
+      };
+      const updatedSlip = updater(baseSlip);
+      const cleanStake = String(updatedSlip.stake || '0.00').replace(/\s*[A-Za-z]+$/, '').trim() || updatedSlip.stake;
+      const createdCard: SavedSlipCard = {
+        id: `card-${Date.now()}`,
+        amount: cleanStake,
+        currency: 'BDT',
+        countBadge: updatedSlip.events.length || 1,
+        colorScheme: 'white',
+        slipData: {
+          ...updatedSlip,
+          stake: cleanStake
+        }
+      };
+      savedCardsRef.current = [createdCard];
+      setSavedCards([createdCard]);
+      setActiveCardId(createdCard.id);
+      return;
+    }
+
+    const targetCardId = activeCard?.id || activeCardId;
+    setSavedCards(prevCards =>
+      prevCards.map(c => {
+        if (c.id === targetCardId) {
           const updatedSlip = updater(c.slipData);
           const cleanStake = String(updatedSlip.stake || '0.00').replace(/\s*[A-Za-z]+$/, '').trim() || updatedSlip.stake;
           return {
@@ -377,8 +385,8 @@ export const BetSlipStudio: React.FC<BetSlipStudioProps> = ({
           };
         }
         return c;
-      });
-    });
+      })
+    );
   };
 
   const [currencySymbol, setCurrencySymbol] = useState<string>('BDT');

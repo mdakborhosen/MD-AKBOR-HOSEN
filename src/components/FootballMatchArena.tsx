@@ -59,7 +59,9 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
   const score2 = match.footballScore2 ?? 0;
   const rawMin = String(match.footballMinute || 'Upcoming');
   const rawPer = String(match.footballPeriod || 'Not started');
-  const hasActiveLiveMinute = /^\d{1,3}(?:\+\d{1,2})?'?$/.test(rawMin.trim());
+  const hasActiveLiveMinute =
+    /^\d{1,3}(?:\+\d{1,2})?'?$/.test(rawMin.trim()) ||
+    /^(?:ht|et|pen|p|live|1h|2h)$/i.test(rawMin.trim());
   const isFinished =
     Boolean(match.isFinished) ||
     rawPer.toUpperCase() === 'FT' ||

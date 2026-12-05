@@ -1094,9 +1094,20 @@ const detectSportFromUrl = (url: string, fallback: 'cricket' | 'football' = 'cri
     lower.startsWith('sofascore://') ||
     lower.startsWith('football://') ||
     lower.includes('sofascore.com/football') ||
+    lower.includes('sofascore.app.link') ||
     lower.includes('fotmob.com') ||
     lower.includes('flashscore.') ||
     lower.includes('livescore.') ||
+    lower.includes('365scores.') ||
+    lower.includes('espn.com/soccer') ||
+    lower.includes('espn.in/football') ||
+    lower.includes('besoccer.') ||
+    lower.includes('whoscored.') ||
+    lower.includes('aiscore.') ||
+    lower.includes('soccerway.') ||
+    lower.includes('futbol24.') ||
+    lower.includes('bbc.com/sport/football') ||
+    lower.includes('bbc.co.uk/sport/football') ||
     lower.includes('onefootball.com') ||
     lower.includes('goal.com') ||
     lower.includes('/football/') ||
@@ -3595,20 +3606,27 @@ export default function App() {
     const onBreak = isLiveMatchBreakStatus(m.liveStatusText, m.footballPeriod, m.footballMinute);
 
     if (m.sport === 'football') {
+      if (m.isFinished === true) return true;
       const fbPer = String(m.footballPeriod || '').toUpperCase().trim();
       const fbMin = String(m.footballMinute || '').toUpperCase().trim();
       const fbSt = String(m.liveStatusText || '').toLowerCase();
-      if (onBreak || ['1H', 'HT', '2H', 'ET', 'P'].includes(fbPer) || /^\d{1,3}(?:\+\d{1,2})?'?$/.test(fbMin)) {
-        return false;
-      }
-      return (
-        m.isFinished === true ||
+      if (
         fbPer === 'FT' ||
+        fbPer === 'AET' ||
+        fbPer === 'AP' ||
         fbMin === 'FT' ||
+        fbMin === 'AET' ||
+        fbMin === 'AP' ||
         fbSt.includes('finished') ||
         fbSt.includes('full time') ||
         fbSt.includes('সমাপ্ত')
-      );
+      ) {
+        return true;
+      }
+      if (onBreak || ['1H', 'HT', '2H', 'ET', 'P', 'LIVE'].includes(fbPer) || /^\d{1,3}(?:\+\d{1,2})?'?$/.test(fbMin)) {
+        return false;
+      }
+      return false;
     }
 
     const st = String(m.liveStatusText || '');
@@ -4637,7 +4655,15 @@ export default function App() {
       (m.team2Score && String(m.team2Score).trim() !== '' && String(m.team2Score).trim() !== '(yet to bat)') ||
       (m.history && m.history.length > 0)
     );
-    if (hasLiveInningsProgress) return false;
+    const hasLiveFootballProgress = m.sport === 'football' && Boolean(
+      (m.footballScore1 ?? 0) > 0 ||
+      (m.footballScore2 ?? 0) > 0 ||
+      /^(?:1H|HT|2H|ET|P|LIVE)$/i.test(String(m.footballPeriod || '').trim()) ||
+      /^\d{1,3}(?:\+\d{1,2})?'?$/.test(String(m.footballMinute || '').trim()) ||
+      /^(?:ht|et|pen|p|live|1h|2h)$/i.test(String(m.footballMinute || '').trim()) ||
+      (Array.isArray(m.footballGoals) && m.footballGoals.length > 0)
+    );
+    if (hasLiveInningsProgress || hasLiveFootballProgress) return false;
 
     const scheduledStartTs = parseMatchStartTimeToTimestamp(m.matchStartTime, m.matchStartTimeIso, m.matchDate);
     if (scheduledStartTs !== null && scheduledStartTs > Date.now() && m.isUpcoming !== false) {
@@ -4742,7 +4768,15 @@ export default function App() {
       (m.team2Score && String(m.team2Score).trim() !== '' && String(m.team2Score).trim() !== '(yet to bat)') ||
       (m.history && m.history.length > 0)
     );
-    if (hasLiveInningsProgress) return false;
+    const hasLiveFootballProgress = m.sport === 'football' && Boolean(
+      (m.footballScore1 ?? 0) > 0 ||
+      (m.footballScore2 ?? 0) > 0 ||
+      /^(?:1H|HT|2H|ET|P|LIVE)$/i.test(String(m.footballPeriod || '').trim()) ||
+      /^\d{1,3}(?:\+\d{1,2})?'?$/.test(String(m.footballMinute || '').trim()) ||
+      /^(?:ht|et|pen|p|live|1h|2h)$/i.test(String(m.footballMinute || '').trim()) ||
+      (Array.isArray(m.footballGoals) && m.footballGoals.length > 0)
+    );
+    if (hasLiveInningsProgress || hasLiveFootballProgress) return false;
 
     const scheduledStartTs = parseMatchStartTimeToTimestamp(m.matchStartTime, m.matchStartTimeIso, m.matchDate);
     if (scheduledStartTs !== null && scheduledStartTs > Date.now() && m.isUpcoming !== false) {
@@ -5870,15 +5904,43 @@ export default function App() {
             if (isPlaceholder(extT2)) extT2 = cleanCap(right);
           }
         } else {
-          const matchIdx = segs.findIndex(s => s === 'match' || s === 'event');
-          const slugSeg = matchIdx >= 0 && segs[matchIdx + 1] ? segs[matchIdx + 1] : segs.find(s => s.includes('-'));
+          const matchIdx = segs.findIndex(s => s === 'match' || s === 'event' || s === 'game' || s === 'fixture');
+          const ignoreSlugs = new Set(['live', 'football', 'soccer', 'match', 'event', 'game', 'fixture', 'scores', 'fixtures', 'results']);
+          const slugSeg = matchIdx >= 0 && segs[matchIdx + 1] && segs[matchIdx + 1].includes('-')
+            ? segs[matchIdx + 1]
+            : [...segs].reverse().find(s => s.includes('-') && !ignoreSlugs.has(s.toLowerCase()));
           if (slugSeg) {
-            const words = slugSeg.split('-').filter(Boolean);
+            const cleanedSeg = slugSeg.replace(/(?:-|\/)?\d{5,}$/g, '');
+            const words = cleanedSeg.split('-').filter(Boolean);
             if (words.length >= 2) {
-              const mid = Math.ceil(words.length / 2);
               const capWords = (arr: string[]) => arr.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-              if (isPlaceholder(extT1)) extT1 = capWords(words.slice(0, mid));
-              if (isPlaceholder(extT2)) extT2 = capWords(words.slice(mid));
+              let splitIdx = Math.ceil(words.length / 2);
+              if (reqSport === 'football' && words.length > 2) {
+                const fbPrefixes = new Set(['fc', 'ac', 'as', 'sc', 'real', 'inter', 'atletico', 'man', 'manchester', 'new', 'west', 'east', 'south', 'north', 'al', 'dinamo', 'dynamo', 'fatih', 'adana', 'yeni', 'bashundhara', 'paris', 'aston', 'crystal', 'celta', 'rb']);
+                const fbSuffixes = new Set(['united', 'city', 'town', 'rovers', 'wanderers', 'hotspur', 'madrid', 'milan', 'miami', 'spor', 'belediyespor', 'fc', 'sc', 'fk', 'sk', 'fsk', 'cf', 'u19', 'u21', 'u23', 'women']);
+                const grouped: string[][] = [];
+                for (let wi = 0; wi < words.length; wi++) {
+                  const lw = words[wi].toLowerCase();
+                  if (fbPrefixes.has(lw) && wi + 1 < words.length) {
+                    grouped.push([words[wi], words[wi + 1]]);
+                    wi++;
+                  } else if (fbSuffixes.has(lw) && grouped.length > 0) {
+                    grouped[grouped.length - 1].push(words[wi]);
+                  } else {
+                    grouped.push([words[wi]]);
+                  }
+                }
+                if (grouped.length >= 2) {
+                  const gMid = Math.ceil(grouped.length / 2);
+                  if (isPlaceholder(extT1)) extT1 = capWords(grouped.slice(0, gMid).flat());
+                  if (isPlaceholder(extT2)) extT2 = capWords(grouped.slice(gMid).flat());
+                  splitIdx = -1;
+                }
+              }
+              if (splitIdx > 0) {
+                if (isPlaceholder(extT1)) extT1 = capWords(words.slice(0, splitIdx));
+                if (isPlaceholder(extT2)) extT2 = capWords(words.slice(splitIdx));
+              }
             }
           }
         }
@@ -5958,12 +6020,13 @@ export default function App() {
       return {
         success: true,
         isFallback: true,
+        noLiveFeedMatch: true,
         sport: 'football',
         team1: finalT1,
         team2: finalT2,
         footballScore1: curMatch.footballScore1 ?? 0,
         footballScore2: curMatch.footballScore2 ?? 0,
-        footballMinute: curMatch.footballMinute || (curMatch.isUpcoming ? 'Upcoming' : curMatch.isFinished ? 'FT' : 'Live'),
+        footballMinute: curMatch.footballMinute || (curMatch.isUpcoming ? 'Upcoming' : curMatch.isFinished ? 'FT' : "0'"),
         footballPeriod: curMatch.footballPeriod || (curMatch.isUpcoming ? 'Not started' : curMatch.isFinished ? 'FT' : '1H'),
         isUpcoming: curMatch.isUpcoming,
         isFinished: curMatch.isFinished,
@@ -6253,18 +6316,31 @@ export default function App() {
         if (isManual) {
           const shortT1 = getShortTeamName(live.team1 || curMatch.team1);
           const shortT2 = getShortTeamName(live.team2 || curMatch.team2);
-          toast.success(
-            lang === 'bn'
-              ? `⚽ ফুটবল সিঙ্ক সম্পন্ন: ${shortT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${shortT2} (${live.footballMinute || 'Live'})`
-              : `⚽ Football Synced: ${shortT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${shortT2} (${live.footballMinute || 'Live'})`
-          );
+          if (live.noLiveFeedMatch) {
+            toast.info(
+              lang === 'bn'
+                ? `⚽ লাইভ ফিডে ম্যাচটি পাওয়া যায়নি (${shortT1} vs ${shortT2}) — ম্যানুয়ালি স্কোর কন্ট্রোল ব্যবহার করতে পারেন`
+                : `⚽ Live feed standby (${shortT1} vs ${shortT2}) — you can score manually or keep polling`
+            );
+          } else {
+            toast.success(
+              lang === 'bn'
+                ? `⚽ ফুটবল সিঙ্ক সম্পন্ন: ${shortT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${shortT2} (${live.footballMinute || 'Live'})`
+                : `⚽ Football Synced: ${shortT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${shortT2} (${live.footballMinute || 'Live'})`
+            );
+          }
         }
 
         updateTargetMatchById(prev => {
           const next = { ...prev };
+          const fbNow = Date.now();
           const onFbBreak = isLiveMatchBreakStatus(live.statusText, live.footballPeriod, live.footballMinute);
-          const resolvedFbIso = live.matchStartTimeIso || next.matchStartTimeIso;
-          let resolvedFbStartLabel = live.matchStartTime || next.matchStartTime;
+          const prevScheduledTs = parseMatchStartTimeToTimestamp(prev.matchStartTime, prev.matchStartTimeIso, prev.matchDate);
+          const shouldDropStaleFuture =
+            urlChanged ||
+            (!live.isFallback && !live.isUpcoming && prevScheduledTs !== null && prevScheduledTs > fbNow);
+          const resolvedFbIso = live.matchStartTimeIso || (shouldDropStaleFuture ? undefined : next.matchStartTimeIso);
+          let resolvedFbStartLabel = live.matchStartTime || (shouldDropStaleFuture ? undefined : next.matchStartTime);
           if (resolvedFbIso) {
             const isoD = new Date(resolvedFbIso);
             if (!isNaN(isoD.getTime())) {
@@ -6275,19 +6351,23 @@ export default function App() {
             }
           }
           const fbScheduledTs = parseMatchStartTimeToTimestamp(resolvedFbStartLabel, resolvedFbIso, next.matchDate);
-          const fbNow = Date.now();
           const fbDurationMs = 125 * 60 * 1000;
           let isUpc = false;
           let isFbFin = false;
-          const matchHasLocalFbProgress = Boolean(
+          const matchHasLocalFbProgress = !urlChanged && Boolean(
             (prev.footballScore1 ?? 0) > 0 ||
             (prev.footballScore2 ?? 0) > 0 ||
-            (prev.footballMinute && !/^(?:upcoming|not\s*started)$/i.test(String(prev.footballMinute).trim())) ||
+            (prev.footballMinute && !/^(?:upcoming|not\s*started|pre|scheduled|0'?)$/i.test(String(prev.footballMinute).trim())) ||
             prev.sectionOverride === 'live' ||
             (Array.isArray(prev.footballGoals) && prev.footballGoals.length > 0)
           );
+          const isStandbyFallback = Boolean(live.isFallback && live.noLiveFeedMatch);
+
           if (live.isFallback) {
-            if (fbScheduledTs !== null) {
+            if (isStandbyFallback) {
+              isUpc = Boolean(live.isUpcoming) || (!matchHasLocalFbProgress && Boolean(prev.isUpcoming) && !urlChanged);
+              isFbFin = !urlChanged && Boolean(prev.isFinished);
+            } else if (fbScheduledTs !== null) {
               if (fbScheduledTs > fbNow) {
                 isUpc = !matchHasLocalFbProgress;
                 isFbFin = false;
@@ -6312,9 +6392,9 @@ export default function App() {
               live.isFinished ||
               (!hasActiveFbClock && !live.isUpcoming && fbScheduledTs !== null && fbNow - fbScheduledTs > fbDurationMs)
             );
-            isUpc = !onFbBreak && !isFbFin && !matchHasLocalFbProgress && (
+            isUpc = !onFbBreak && !isFbFin && !(matchHasLocalFbProgress && !live.isUpcoming) && (
               Boolean(live.isUpcoming) ||
-              (!hasActiveFbClock && isFbScheduledFuture && Number(live.footballScore1 || 0) === 0 && Number(live.footballScore2 || 0) === 0)
+              (live.isUpcoming !== false && !hasActiveFbClock && isFbScheduledFuture && Number(live.footballScore1 || 0) === 0 && Number(live.footballScore2 || 0) === 0)
             );
           }
           const isAuthoritative =
@@ -6330,7 +6410,7 @@ export default function App() {
           next.finishedAt = isFbFin ? (prev.finishedAt || Date.now()) : undefined;
           if (isFbFin) {
             next.sectionOverride = 'finished';
-          } else if (onFbBreak || !isUpc || matchHasLocalFbProgress) {
+          } else if (onFbBreak || !isUpc || (matchHasLocalFbProgress && !live.isUpcoming)) {
             next.sectionOverride = 'live';
           } else if (isUpc) {
             next.sectionOverride = 'upcoming';
@@ -6409,45 +6489,55 @@ export default function App() {
           next.teams = [finalT1, finalT2];
           next.battingTeam = finalT1;
           next.bowlingTeam = finalT2;
-          next.footballScore1 = (isUpc && !matchHasLocalFbProgress) ? 0 : (mappedFbScore1 !== undefined ? mappedFbScore1 : (next.footballScore1 ?? 0));
-          next.footballScore2 = (isUpc && !matchHasLocalFbProgress) ? 0 : (mappedFbScore2 !== undefined ? mappedFbScore2 : (next.footballScore2 ?? 0));
-          if (isUpc && !matchHasLocalFbProgress) {
-            next.footballMinute = 'Upcoming';
-            next.footballPeriod = 'Not started';
-            next.footballGoals = [];
-            next.footballCards = [];
-          } else if (isFbFin) {
-            next.footballMinute = 'FT';
-            next.footballPeriod = 'FT';
-            if (mappedFbGoals) next.footballGoals = mappedFbGoals;
-            if (mappedFbCards) next.footballCards = mappedFbCards;
+
+          if (isStandbyFallback && !urlChanged) {
+            // Preserve existing scores, minute, goals, cards when external feed is temporarily standby
+            next.footballScore1 = prev.footballScore1 ?? 0;
+            next.footballScore2 = prev.footballScore2 ?? 0;
+            next.footballMinute = prev.footballMinute || (isUpc ? 'Upcoming' : "0'");
+            next.footballPeriod = prev.footballPeriod || (isUpc ? 'Not started' : '1H');
           } else {
-            const prevMin = String(next.footballMinute || '');
-            const incomingMin = String(live.footballMinute || '');
-            const computedElapsedMin =
-              fbScheduledTs !== null && fbScheduledTs <= fbNow && fbNow - fbScheduledTs <= fbDurationMs
-                ? `${Math.min(90, Math.max(1, Math.floor((fbNow - fbScheduledTs) / 60000)))}'`
-                : '';
-            next.footballMinute = (incomingMin && incomingMin.toLowerCase() !== 'upcoming' && incomingMin.toLowerCase() !== 'not started')
-              ? incomingMin
-              : (computedElapsedMin || (prevMin && prevMin.toLowerCase() !== 'upcoming' && prevMin.toLowerCase() !== 'not started' ? prevMin : "45'"));
-            const prevPer = String(next.footballPeriod || '');
-            const incomingPer = String(live.footballPeriod || '');
-            const elapsedMinNum = parseInt(String(next.footballMinute).replace(/\D/g, ''), 10) || 45;
-            next.footballPeriod = (incomingPer && incomingPer.toLowerCase() !== 'not started' && incomingPer.toLowerCase() !== 'upcoming')
-              ? incomingPer
-              : (prevPer && prevPer.toLowerCase() !== 'not started' && prevPer.toLowerCase() !== 'upcoming' ? prevPer : (elapsedMinNum <= 45 ? '1H' : '2H'));
-            if (mappedFbGoals) next.footballGoals = mappedFbGoals;
-            if (mappedFbCards) next.footballCards = mappedFbCards;
+            next.footballScore1 = (isUpc && !(matchHasLocalFbProgress && !live.isUpcoming)) ? 0 : (mappedFbScore1 !== undefined ? mappedFbScore1 : (next.footballScore1 ?? 0));
+            next.footballScore2 = (isUpc && !(matchHasLocalFbProgress && !live.isUpcoming)) ? 0 : (mappedFbScore2 !== undefined ? mappedFbScore2 : (next.footballScore2 ?? 0));
+            if (isUpc && !(matchHasLocalFbProgress && !live.isUpcoming)) {
+              next.footballMinute = 'Upcoming';
+              next.footballPeriod = 'Not started';
+              next.footballGoals = [];
+              next.footballCards = [];
+            } else if (isFbFin) {
+              next.footballMinute = (live.footballMinute && /^(?:AET|AP|FT)$/i.test(String(live.footballMinute))) ? live.footballMinute : 'FT';
+              next.footballPeriod = (live.footballPeriod && /^(?:AET|AP|FT)$/i.test(String(live.footballPeriod))) ? live.footballPeriod : 'FT';
+              if (mappedFbGoals) next.footballGoals = mappedFbGoals;
+              if (mappedFbCards) next.footballCards = mappedFbCards;
+            } else {
+              const prevMin = urlChanged ? '' : String(next.footballMinute || '');
+              const incomingMin = String(live.footballMinute || '');
+              const computedElapsedMin =
+                fbScheduledTs !== null && fbScheduledTs <= fbNow && fbNow - fbScheduledTs <= fbDurationMs
+                  ? `${Math.min(90, Math.max(1, Math.floor((fbNow - fbScheduledTs) / 60000)))}'`
+                  : '';
+              next.footballMinute = (incomingMin && !/^(?:upcoming|not\s*started)$/i.test(incomingMin.trim()))
+                ? incomingMin
+                : (computedElapsedMin || (prevMin && !/^(?:upcoming|not\s*started)$/i.test(prevMin.trim()) ? prevMin : "0'"));
+              const prevPer = urlChanged ? '' : String(next.footballPeriod || '');
+              const incomingPer = String(live.footballPeriod || '');
+              const elapsedMinNum = parseInt(String(next.footballMinute).replace(/\D/g, ''), 10) || 1;
+              next.footballPeriod = (incomingPer && !/^(?:not\s*started|upcoming)$/i.test(incomingPer.trim()))
+                ? incomingPer
+                : (prevPer && !/^(?:not\s*started|upcoming)$/i.test(prevPer.trim()) ? prevPer : (elapsedMinNum <= 45 ? '1H' : '2H'));
+              if (mappedFbGoals) next.footballGoals = mappedFbGoals;
+              if (mappedFbCards) next.footballCards = mappedFbCards;
+            }
           }
           next.liveStatusText =
+            (isStandbyFallback && !urlChanged && prev.liveStatusText) ||
             live.statusText ||
             (isUpc
               ? `Match yet to begin${next.matchStartTime ? ` • Starts at ${next.matchStartTime}` : ''}`
               : isFbFin
               ? `Finished • Full Time (${finalT1} ${next.footballScore1 ?? 0} - ${next.footballScore2 ?? 0} ${finalT2})`
               : `${next.footballScore1 ?? 0} - ${next.footballScore2 ?? 0} • ${next.footballMinute || ''}`);
-          if (mappedFbStats) next.footballStats = mappedFbStats;
+          if (mappedFbStats && !(isStandbyFallback && !urlChanged)) next.footballStats = mappedFbStats;
           if (live.footballVenue) next.footballVenue = live.footballVenue;
           return next;
         });
@@ -7804,8 +7894,9 @@ export default function App() {
 
       return candidates.filter(m =>
         Boolean(
-          (m.liveMatchUrl && m.liveMatchUrl.trim() && (m.liveSyncEnabled !== false || isMatchInUpcomingSectionRef.current(m) || linkedMatchIds.has(m.id))) ||
-          (m.sport === 'football' && !isMatchFinishedHelperRef.current(m) && (m.liveMatchUrl || (m.team1 && m.team2)))
+          m.liveMatchUrl &&
+          m.liveMatchUrl.trim() &&
+          (m.liveSyncEnabled !== false || isMatchInUpcomingSectionRef.current(m) || linkedMatchIds.has(m.id))
         )
       );
     };
@@ -7858,9 +7949,7 @@ export default function App() {
       // 2. Sync remote HTTP matches in a SINGLE batch request (prevents HTTP 429 rate-limiting!)
       if (remoteHttpMatches.length > 0 && Date.now() >= rateLimitCooldownUntilRef.current) {
         const batchPayload = remoteHttpMatches.map(m => {
-          const effectiveUrl =
-            m.liveMatchUrl ||
-            `https://www.sofascore.com/football/match/${encodeURIComponent((m.team1 || '').toLowerCase())}-${encodeURIComponent((m.team2 || '').toLowerCase())}`;
+          const effectiveUrl = String(m.liveMatchUrl || '').trim();
           return {
             id: m.id,
             url: unwrapRedirectUrl(effectiveUrl) || effectiveUrl,
@@ -10261,21 +10350,44 @@ export default function App() {
     const cleanUrl = liveMatchUrl ? (unwrapRedirectUrl(liveMatchUrl.trim()) || liveMatchUrl.trim()) : "";
     const short1 = getShortTeamName(team1);
     const short2 = getShortTeamName(team2);
-    const isDemoPreset = Boolean(cleanUrl && cleanUrl === "sofascore://real-madrid-vs-barcelona");
+    const cleanUrlLower = cleanUrl.toLowerCase();
+    const isRealBarcaPreset = cleanUrlLower === "sofascore://real-madrid-vs-barcelona" || cleanUrlLower === "demo://football-live";
+    const isCroatiaUpcomingPreset = cleanUrlLower === "sofascore://croatia-vs-england";
+    const isExplicitUpcomingPreset = isCroatiaUpcomingPreset || cleanUrlLower.includes("upcoming") || cleanUrlLower.includes("not-started");
+    const isCityLiverpoolPreset = cleanUrlLower === "sofascore://man-city-vs-liverpool";
+    const isArsenalChelseaPreset = cleanUrlLower === "sofascore://arsenal-vs-chelsea";
+    const isKnownLivePreset = isRealBarcaPreset || isArsenalChelseaPreset;
+
     const nowFb = new Date();
-    const slotMsFb = 30 * 60 * 1000;
-    const defaultFutureFb = new Date(Math.ceil((nowFb.getTime() + 45 * 60 * 1000) / slotMsFb) * slotMsFb);
-    const defaultFbTimeLabel =
-      defaultFutureFb.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) +
-      ', ' +
-      defaultFutureFb.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+    const initialStartTime = undefined;
+    const initialStartTimeIso = undefined;
+
+    const initialScore1 = isRealBarcaPreset ? 2 : isArsenalChelseaPreset ? 3 : isCityLiverpoolPreset ? 2 : 0;
+    const initialScore2 = isRealBarcaPreset ? 1 : isArsenalChelseaPreset ? 1 : isCityLiverpoolPreset ? 2 : 0;
+    const initialMinute = isExplicitUpcomingPreset
+      ? "Upcoming"
+      : isCityLiverpoolPreset
+        ? "FT"
+        : isRealBarcaPreset
+          ? "74'"
+          : isArsenalChelseaPreset
+            ? "82'"
+            : "0'";
+    const initialPeriod = isExplicitUpcomingPreset
+      ? "Not started"
+      : isCityLiverpoolPreset
+        ? "FT"
+        : (isRealBarcaPreset || isArsenalChelseaPreset)
+          ? "2H"
+          : "1H";
+
     const newMatch: MatchState = {
       id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name: `${short1} vs ${short2}`,
       sport: 'football',
       createdAt: nowFb.getTime(),
-      matchStartTime: defaultFbTimeLabel,
-      matchStartTimeIso: defaultFutureFb.toISOString(),
+      matchStartTime: initialStartTime,
+      matchStartTimeIso: initialStartTimeIso,
       team1,
       team2,
       teams: [team1, team2],
@@ -10285,21 +10397,21 @@ export default function App() {
       wickets: 0,
       balls: 0,
       maxOvers: 0,
-      isUpcoming: !isDemoPreset,
-      isFinished: false,
-      sectionOverride: isDemoPreset ? 'live' : 'upcoming',
-      footballScore1: isDemoPreset ? 2 : 0,
-      footballScore2: isDemoPreset ? 1 : 0,
-      footballMinute: isDemoPreset ? "74'" : "Upcoming",
-      footballPeriod: isDemoPreset ? "2H" : "Not started",
-      footballGoals: isDemoPreset
+      isUpcoming: isExplicitUpcomingPreset,
+      isFinished: isCityLiverpoolPreset,
+      sectionOverride: isExplicitUpcomingPreset ? 'upcoming' : isCityLiverpoolPreset ? 'finished' : 'live',
+      footballScore1: initialScore1,
+      footballScore2: initialScore2,
+      footballMinute: initialMinute,
+      footballPeriod: initialPeriod,
+      footballGoals: isKnownLivePreset
         ? [
             { id: `g-1-${Date.now()}`, minute: "22'", player: `${short1} Scorer`, team: "team1" },
             { id: `g-2-${Date.now()}`, minute: "54'", player: `${short2} Forward`, team: "team2" },
             { id: `g-3-${Date.now()}`, minute: "71'", player: `${short1} Midfielder`, team: "team1", isPenalty: true }
           ]
         : [],
-      footballCards: isDemoPreset
+      footballCards: isKnownLivePreset
         ? [
             { id: `c-1-${Date.now()}`, minute: "38'", player: `${short2} Defender`, team: "team2", type: "yellow" },
             { id: `c-2-${Date.now()}`, minute: "65'", player: `${short1} Midfielder`, team: "team1", type: "yellow" }
@@ -10317,8 +10429,16 @@ export default function App() {
       },
       footballVenue: "Official Stadium",
       liveMatchUrl: cleanUrl,
-      liveSyncEnabled: true,
-      liveStatusText: isDemoPreset ? `2nd Half • 74'` : `Match yet to begin`,
+      liveSyncEnabled: Boolean(cleanUrl),
+      liveStatusText: isExplicitUpcomingPreset
+        ? `Match yet to begin`
+        : isCityLiverpoolPreset
+          ? `Finished • Full Time (${short1} 2 - 2 ${short2})`
+          : isKnownLivePreset
+            ? `2nd Half • ${initialMinute}`
+            : cleanUrl
+              ? `Syncing live score...`
+              : `${short1} 0 - 0 ${short2}`,
       history: []
     };
 
@@ -13666,11 +13786,29 @@ export default function App() {
                           const rawClean = liveUrlInput.trim();
                           const clean = unwrapRedirectUrl(rawClean) || rawClean;
                           const detectedSport = activeSubPage === 'sofascore' ? detectSportFromUrl(clean, 'football') : 'cricket';
-                          setMatch(prev => ({ ...prev, sport: detectedSport, liveMatchUrl: clean, liveSyncEnabled: true }));
-                          fetchLiveMatchData(clean, true, {
-                            id: currentMatchIdRef.current || matchRef.current?.id,
-                            sport: detectedSport
-                          });
+                          if (detectedSport === 'football') {
+                            setMatch(prev => ({
+                              ...prev,
+                              sport: 'football',
+                              liveMatchUrl: clean,
+                              liveSyncEnabled: true,
+                              isUpcoming: false,
+                              isFinished: false,
+                              sectionOverride: undefined,
+                              matchStartTime: undefined,
+                              matchStartTimeIso: undefined
+                            }));
+                            fetchLiveMatchData(clean, true, {
+                              id: currentMatchIdRef.current || matchRef.current?.id,
+                              sport: 'football'
+                            });
+                          } else {
+                            setMatch(prev => ({ ...prev, sport: detectedSport, liveMatchUrl: clean, liveSyncEnabled: true }));
+                            fetchLiveMatchData(clean, true, {
+                              id: currentMatchIdRef.current || matchRef.current?.id,
+                              sport: detectedSport
+                            });
+                          }
                           goHome();
                         }}
                         className={cn(
@@ -17555,9 +17693,29 @@ export default function App() {
                           size="sm"
                           disabled={isFetchingLiveUrl || !liveUrlInput.trim()}
                           onClick={() => {
-                            const clean = liveUrlInput.trim();
-                            setMatch(prev => ({ ...prev, liveMatchUrl: clean }));
-                            fetchLiveMatchData(clean, true);
+                            const rawClean = liveUrlInput.trim();
+                            const clean = unwrapRedirectUrl(rawClean) || rawClean;
+                            const detectedSport = detectSportFromUrl(clean, match.sport || 'cricket');
+                            if (detectedSport === 'football') {
+                              setMatch(prev => ({
+                                ...prev,
+                                sport: 'football',
+                                liveMatchUrl: clean,
+                                liveSyncEnabled: true,
+                                isUpcoming: false,
+                                isFinished: false,
+                                sectionOverride: undefined,
+                                matchStartTime: undefined,
+                                matchStartTimeIso: undefined
+                              }));
+                              fetchLiveMatchData(clean, true, {
+                                id: currentMatchIdRef.current || matchRef.current?.id,
+                                sport: 'football'
+                              });
+                            } else {
+                              setMatch(prev => ({ ...prev, liveMatchUrl: clean }));
+                              fetchLiveMatchData(clean, true);
+                            }
                           }}
                           className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold px-3 h-9 flex items-center gap-1.5 shadow-sm"
                         >
@@ -22813,7 +22971,12 @@ export default function App() {
                                 teams: [presetT1, presetT2],
                                 name: `${getShortTeamName(presetT1)} vs ${getShortTeamName(presetT2)}`,
                                 liveMatchUrl: item.url,
-                                liveSyncEnabled: true
+                                liveSyncEnabled: true,
+                                isUpcoming: false,
+                                isFinished: false,
+                                sectionOverride: undefined,
+                                matchStartTime: undefined,
+                                matchStartTimeIso: undefined
                               }));
                               fetchLiveMatchData(item.url, true, {
                                 id: currentMatchIdRef.current || matchRef.current?.id,
@@ -23234,11 +23397,29 @@ export default function App() {
                             return;
                           }
 
-                          setMatch(prev => ({ ...prev, sport: detectedSport, liveMatchUrl: clean, liveSyncEnabled: true }));
-                          fetchLiveMatchData(clean, true, {
-                            id: currentMatchIdRef.current || matchRef.current?.id,
-                            sport: detectedSport
-                          });
+                          if (detectedSport === 'football') {
+                            setMatch(prev => ({
+                              ...prev,
+                              sport: 'football',
+                              liveMatchUrl: clean,
+                              liveSyncEnabled: true,
+                              isUpcoming: false,
+                              isFinished: false,
+                              sectionOverride: undefined,
+                              matchStartTime: undefined,
+                              matchStartTimeIso: undefined
+                            }));
+                            fetchLiveMatchData(clean, true, {
+                              id: currentMatchIdRef.current || matchRef.current?.id,
+                              sport: 'football'
+                            });
+                          } else {
+                            setMatch(prev => ({ ...prev, sport: detectedSport, liveMatchUrl: clean, liveSyncEnabled: true }));
+                            fetchLiveMatchData(clean, true, {
+                              id: currentMatchIdRef.current || matchRef.current?.id,
+                              sport: detectedSport
+                            });
+                          }
                         }}
                         className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold px-3 h-8 shadow-sm flex items-center gap-1.5 cursor-pointer"
                       >

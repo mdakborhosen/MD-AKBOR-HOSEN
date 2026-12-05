@@ -1,13 +1,11 @@
 import React, { useState } from 'react';
 import { 
   Clock, Share2, Plus, Trash2, Edit3, Check, X, 
-  RefreshCw, Activity, Film
+  RefreshCw, Activity
 } from 'lucide-react';
-import { AnimatePresence } from 'motion/react';
 import { MatchState, FootballGoalEvent, FootballCardEvent, FootballStats, getShortTeamName } from '../types';
 import { MatchCountdownBadge } from './MatchCountdown';
 import { LiveMatchVideoAnimation } from './LiveMatchVideoAnimation';
-import type { CelebrationState } from './CricketCelebrationOverlay';
 import { toast } from 'sonner';
 
 interface FootballMatchArenaProps {
@@ -17,7 +15,6 @@ interface FootballMatchArenaProps {
   onOpenSyncModal: () => void;
   onFetchLive: (url?: string, isManual?: boolean) => void;
   onOpenAdmin?: () => void;
-  onTriggerCelebration?: (state: CelebrationState) => void;
   lang: 'en' | 'bn';
 }
 
@@ -37,7 +34,6 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
   onShareResult,
   onOpenSyncModal,
   onFetchLive,
-  onTriggerCelebration,
   lang
 }) => {
   const [isAddingGoal, setIsAddingGoal] = useState(false);
@@ -58,7 +54,6 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
 
   const [isEditingVenue, setIsEditingVenue] = useState(false);
   const [venueInput, setVenueInput] = useState(match.footballVenue || '');
-  const [showVideoAnimation, setShowVideoAnimation] = useState(false);
 
   const score1 = match.footballScore1 ?? 0;
   const score2 = match.footballScore2 ?? 0;
@@ -243,6 +238,22 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
 
   const poss1 = stats.possession ? stats.possession[0] : 48;
   const poss2 = stats.possession ? stats.possession[1] : 52;
+
+  const lastGoal = goals.length > 0 ? goals[goals.length - 1] : null;
+  const footballBannerTitle = isUpc
+    ? (lang === 'bn' ? 'ম্যাচ শুরু হওয়ার অপেক্ষায়' : 'Upcoming Kickoff')
+    : isFinished
+      ? (lang === 'bn' ? `পূর্ণ সময় (FT) • ${shortT1} ${score1} - ${score2} ${shortT2}` : `Full Time • ${shortT1} ${score1} - ${score2} ${shortT2}`)
+      : period === 'HT'
+        ? (lang === 'bn' ? `বিরতি (HT) • ${shortT1} ${score1} - ${score2} ${shortT2}` : `Half Time • ${shortT1} ${score1} - ${score2} ${shortT2}`)
+        : lastGoal && String(match.liveStatusText || '').toLowerCase().includes('goal')
+          ? `⚽ GOAL! ${lastGoal.player} (${lastGoal.minute})`
+          : `${shortT1} ${score1} - ${score2} ${shortT2} • ${minute}`;
+  const footballBannerSub = isUpc
+    ? (match.footballVenue || (lang === 'bn' ? 'কিকঅফ কাউন্টডাউন' : 'Match Countdown'))
+    : (match.liveStatusText && match.liveStatusText.trim().length > 0)
+      ? match.liveStatusText
+      : `${shortT1} ${poss1}% ⚽ ${poss2}% ${shortT2}`;
 
   return (
     <div className="w-full flex flex-col gap-4">
@@ -460,8 +471,27 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
           </div>
         </div>
 
+        {/* Fixed-Size Permanent Center Event Animation Banner (Football) */}
+        <div className="relative z-10 mt-3">
+          <LiveMatchVideoAnimation
+            match={match}
+            lang={lang}
+            centerTitle={footballBannerTitle}
+            subText={footballBannerSub}
+            isUpcoming={isUpc}
+          >
+            {isUpc ? (
+              <MatchCountdownBadge
+                startTime={match.matchStartTime || match.liveStatusText}
+                isoTime={match.matchStartTimeIso}
+                lang={lang}
+              />
+            ) : undefined}
+          </LiveMatchVideoAnimation>
+        </div>
+
         {/* Stadium & Quick Actions Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 mt-4 text-[11px] text-slate-400 relative z-10">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3 mt-3 text-[11px] text-slate-400 relative z-10">
           <div className="flex items-center gap-2">
             <span>🏟️</span>
             {isEditingVenue ? (
@@ -509,18 +539,6 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={() => setShowVideoAnimation(prev => !prev)}
-              className={`px-2.5 py-1 rounded-full font-bold flex items-center gap-1 transition-all cursor-pointer border whitespace-nowrap shrink-0 ${
-                showVideoAnimation
-                  ? 'bg-violet-600/35 border-violet-400/70 text-violet-100'
-                  : 'bg-violet-600/20 hover:bg-violet-600/35 border-violet-500/40 text-violet-300'
-              }`}
-            >
-              <Film size={11} />
-              <span>{lang === 'bn' ? 'ভিডিও এনিমেশন' : 'Video Animation'}</span>
-            </button>
-            <button
-              type="button"
               onClick={() => onFetchLive(match.liveMatchUrl, true)}
               className="px-2.5 py-1 rounded-full bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-300 font-bold flex items-center gap-1 transition-all cursor-pointer"
             >
@@ -545,17 +563,6 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
           </div>
         </div>
       </div>
-
-      <AnimatePresence>
-        {showVideoAnimation && (
-          <LiveMatchVideoAnimation
-            match={match}
-            lang={lang}
-            onTriggerFullscreenCelebration={onTriggerCelebration}
-            onClose={() => setShowVideoAnimation(false)}
-          />
-        )}
-      </AnimatePresence>
 
       {/* 2. Goal Timeline & Scorers Section (Matches Image 3) */}
       <div className="w-full rounded-[26px] bg-[#0d1323] border border-slate-800/90 p-4 sm:p-5 shadow-xl space-y-3 text-white">

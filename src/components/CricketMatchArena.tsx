@@ -24,8 +24,7 @@ import {
   Trash2,
   BarChart3,
   User,
-  ShieldAlert,
-  Film
+  ShieldAlert
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { MatchState, PlayerStats, BowlerStats, getShortTeamName } from '../types';
@@ -34,7 +33,6 @@ import { PerformanceSummaryChart } from './PerformanceSummaryChart';
 import { WicketAnalysisModal } from './WicketAnalysisModal';
 import { WinProbabilityBar } from './WinProbabilityBar';
 import { LiveMatchVideoAnimation } from './LiveMatchVideoAnimation';
-import type { CelebrationState } from './CricketCelebrationOverlay';
 import { cn } from '@/lib/utils';
 import {
   isRawUnmappedCodeString,
@@ -79,7 +77,6 @@ interface CricketMatchArenaProps {
   onToggleSection?: () => void;
   onDeleteMatch?: () => void;
   onOpenPlayerProfile?: (playerName: string, teamName?: string) => void;
-  onTriggerCelebration?: (state: CelebrationState) => void;
   resolvedBattingInfo: {
     cleanT1: string;
     cleanT2: string;
@@ -123,7 +120,6 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   onToggleSection,
   onDeleteMatch,
   onOpenPlayerProfile,
-  onTriggerCelebration,
   resolvedBattingInfo
 }) => {
   const dateTimeInfo = formatMatchDateTimeDisplay(match.matchStartTime, match.matchStartTimeIso, lang, match.matchDate);
@@ -145,7 +141,6 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const [expandedPlayerKey, setExpandedPlayerKey] = useState<string | null>(null);
   const [showPerformanceSummary, setShowPerformanceSummary] = useState(false);
   const [showWicketAnalysis, setShowWicketAnalysis] = useState(false);
-  const [showVideoAnimation, setShowVideoAnimation] = useState(false);
 
   // Inline editors state
   const [isEditingOversInline, setIsEditingOversInline] = useState(false);
@@ -2183,19 +2178,6 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowVideoAnimation(prev => !prev)}
-              className={`px-2 py-0.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border cursor-pointer transition-all whitespace-nowrap shrink-0 ${
-                showVideoAnimation
-                  ? 'bg-violet-500/30 text-violet-100 border-violet-400/60'
-                  : 'bg-white/10 hover:bg-white/15 text-violet-200 border-white/10'
-              }`}
-              title={lang === 'bn' ? 'ম্যাচ ভিডিও এনিমেশন দেখুন' : 'Watch Match Video Animation'}
-            >
-              <Film size={11} />
-              <span>{lang === 'bn' ? 'ভিডিও' : 'Video'}</span>
-            </button>
-            <button
-              type="button"
               onClick={() => onShareResult(match)}
               className="px-2 py-0.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-[11px] font-bold text-emerald-300 flex items-center gap-1 border border-emerald-500/30 cursor-pointer transition-all"
               title={lang === 'bn' ? 'ফলাফল শেয়ার' : 'Share Result'}
@@ -2573,47 +2555,26 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         </div>
 
         {/* ====================================================================
-            ROW 2: CENTER DARK EVENT PILL BANNER (Matches Reference "Wide" / Event Box)
+            ROW 2: FIXED-SIZE PERMANENT CENTER ANIMATION BANNER
             ==================================================================== */}
-        <motion.div
-          animate={scoreFlicker ? {
-            scale: [1, 1.03, 0.99, 1],
-            filter: ['brightness(1)', 'brightness(1.35)', 'brightness(1)']
-          } : {}}
-          onClick={isUpcomingMatch ? undefined : onEditTeamScore}
-          className={`relative z-10 rounded-2xl bg-slate-950/90 hover:bg-slate-950 border py-2.5 sm:py-3 px-4 mb-2.5 shadow-inner cursor-pointer transition-all flex flex-col items-center justify-center text-center ${
-            isWicketCallout
-              ? 'border-red-500/35 hover:border-red-400/60 shadow-[0_0_15px_rgba(239,68,68,0.15)]'
-              : 'border-emerald-500/25 hover:border-emerald-400/45'
-          }`}
-          title={lang === 'bn' ? 'স্কোর ও উইকেট পরিবর্তন করতে ক্লিক করুন' : 'Click to edit score & wickets'}
-        >
-          <div
-            className={`font-black tracking-wide leading-tight ${
-              isWicketCallout
-                ? 'text-xl sm:text-2xl text-red-500 drop-shadow-[0_0_10px_rgba(239,68,68,0.6)]'
-                : isFireCallout
-                  ? 'text-xl sm:text-2xl text-orange-400 drop-shadow-[0_0_8px_rgba(249,115,22,0.5)]'
-                  : 'text-xl sm:text-2xl text-amber-300'
-            }`}
+        <div className="mb-2.5">
+          <LiveMatchVideoAnimation
+            match={match}
+            lang={lang}
+            centerTitle={centerCalloutText}
+            subText={statusSubText}
+            isWicketCallout={isWicketCallout}
+            isFireCallout={isFireCallout}
+            isUpcoming={isUpcomingMatch}
+            scoreFlicker={scoreFlicker}
+            onClick={isUpcomingMatch ? undefined : onEditTeamScore}
+            titleAttr={lang === 'bn' ? 'স্কোর ও উইকেট পরিবর্তন করতে ক্লিক করুন' : 'Click to edit score & wickets'}
           >
-            {centerCalloutText}
-          </div>
-
-          {isUpcomingMatch ? (
-            <div className="mt-1">
+            {isUpcomingMatch ? (
               <MatchCountdownBadge startTime={match.matchStartTime} isoTime={match.matchStartTimeIso} lang={lang} />
-            </div>
-          ) : statusSubText ? (
-            <div className={`mt-0.5 ${
-              isWicketCallout
-                ? 'text-xs sm:text-sm font-bold text-emerald-400'
-                : 'text-[11px] sm:text-xs font-bold text-emerald-300/95'
-            }`}>
-              {statusSubText}
-            </div>
-          ) : null}
-        </motion.div>
+            ) : undefined}
+          </LiveMatchVideoAnimation>
+        </div>
 
         {/* ====================================================================
             ROW 3: 3-COLUMN ACTIVE PLAYERS BROADCAST BAR (Batter* | Batter | Bowler)
@@ -2889,19 +2850,6 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 <ShieldAlert size={12} />
                 <span>{lang === 'bn' ? 'উইকেট বিশ্লেষণ' : 'Wicket Analysis'}</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => setShowVideoAnimation(prev => !prev)}
-                className={`px-2.5 py-1 rounded-xl text-[11px] font-black flex items-center gap-1.5 border cursor-pointer transition-all whitespace-nowrap shrink-0 ${
-                  showVideoAnimation
-                    ? 'bg-violet-600 text-white border-violet-400 shadow-md shadow-violet-500/25'
-                    : 'bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border-violet-400/40'
-                }`}
-              >
-                <Film size={12} />
-                <span>{lang === 'bn' ? 'ভিডিও এনিমেশন' : 'Video Animation'}</span>
-              </button>
             </div>
 
             {/* Fallback compact display if recentTwoOvers is empty but liveRecentBalls exists */}
@@ -2916,17 +2864,6 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               </div>
             )}
           </div>
-
-          <AnimatePresence>
-            {showVideoAnimation && (
-              <LiveMatchVideoAnimation
-                match={match}
-                lang={lang}
-                onTriggerFullscreenCelebration={onTriggerCelebration}
-                onClose={() => setShowVideoAnimation(false)}
-              />
-            )}
-          </AnimatePresence>
 
           {showPerformanceSummary && (
             <PerformanceSummaryChart

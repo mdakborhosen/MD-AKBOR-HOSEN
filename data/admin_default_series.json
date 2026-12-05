@@ -1,0 +1,56 @@
+[
+  {
+    "id": "series-asia-cup-2026",
+    "name": "Asia Cup 2026",
+    "sport": "cricket",
+    "format": "T20",
+    "year": "2026",
+    "teams": [
+      "Bangladesh",
+      "India",
+      "Pakistan",
+      "Sri Lanka",
+      "Afghanistan"
+    ],
+    "status": "Active",
+    "isDefaultSeries": true,
+    "isSystemLocked": true,
+    "createdRole": "admin"
+  },
+  {
+    "id": "series-bpl-2026",
+    "name": "Bangladesh Premier League (BPL) 2026",
+    "sport": "cricket",
+    "format": "T20",
+    "year": "2026",
+    "teams": [
+      "Fortune Barishal",
+      "Comilla Victorians",
+      "Rangpur Riders",
+      "Sylhet Strikers",
+      "Dhaka Dominators"
+    ],
+    "status": "Active",
+    "isDefaultSeries": true,
+    "isSystemLocked": true,
+    "createdRole": "admin"
+  },
+  {
+    "id": "series-ucl-2026",
+    "name": "UEFA Champions League 2025/26",
+    "sport": "football",
+    "format": "League",
+    "year": "2026",
+    "teams": [
+      "Real Madrid",
+      "Barcelona",
+      "Arsenal",
+      "Manchester City",
+      "Bayern Munich"
+    ],
+    "status": "Active",
+    "isDefaultSeries": true,
+    "isSystemLocked": true,
+    "createdRole": "admin"
+  }
+]

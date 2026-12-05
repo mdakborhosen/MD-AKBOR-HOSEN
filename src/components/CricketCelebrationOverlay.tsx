@@ -15,6 +15,7 @@ export type CelebrationType =
   | 'ten_wickets'
   | 'milestone_runs'
   | 'goal'
+  | 'red_card'
   | 'run'
   | 'dot'
   | 'extra'
@@ -59,30 +60,52 @@ export function detectFootballCelebration(
 
   const team1Scored = n1 > p1;
   const team2Scored = n2 > p2;
-  if (!team1Scored && !team2Scored) return null;
+  const prevCards = Array.isArray(prev.footballCards) ? prev.footballCards : [];
+  const nextCards = Array.isArray(next.footballCards) ? next.footballCards : [];
 
-  const scoringTeam = team1Scored ? (next.team1 || 'Home') : (next.team2 || 'Away');
-  const goals = Array.isArray(next.footballGoals) ? next.footballGoals : [];
-  const latestGoal = goals.length > (prev.footballGoals?.length || 0) ? goals[goals.length - 1] : undefined;
-  const scorerText = latestGoal?.player
-    ? `${latestGoal.player}${latestGoal.minute ? ` (${latestGoal.minute})` : ''}`
-    : undefined;
-  const scoreSummary = `${next.team1 || 'T1'} ${n1} - ${n2} ${next.team2 || 'T2'}`;
+  if (team1Scored || team2Scored) {
+    const scoringTeam = team1Scored ? (next.team1 || 'Home') : (next.team2 || 'Away');
+    const goals = Array.isArray(next.footballGoals) ? next.footballGoals : [];
+    const latestGoal = goals.length > (prev.footballGoals?.length || 0) ? goals[goals.length - 1] : undefined;
+    const scorerText = latestGoal?.player
+      ? `${latestGoal.player}${latestGoal.minute ? ` (${latestGoal.minute})` : ''}`
+      : undefined;
+    const scoreSummary = `${next.team1 || 'T1'} ${n1} - ${n2} ${next.team2 || 'T2'}`;
 
-  return {
-    type: 'goal',
-    visible: true,
-    showAnimation: true,
-    teamName: scoringTeam,
-    playerName: scorerText,
-    totalScore: scoreSummary,
-    subLabel: scorerText
-      ? `${scoringTeam} · ${scorerText} · ${n1}-${n2}`
-      : lang === 'bn'
-        ? `${scoringTeam} গোল করেছে · ${n1}-${n2}`
-        : `${scoringTeam} scores! · ${n1}-${n2}`,
-    eventKey: `goal-${next.id}-${n1}-${n2}-${goals.length}`
-  };
+    return {
+      type: 'goal',
+      visible: true,
+      showAnimation: true,
+      teamName: scoringTeam,
+      playerName: scorerText,
+      totalScore: scoreSummary,
+      subLabel: scorerText
+        ? `${scoringTeam} · ${scorerText} · ${n1}-${n2}`
+        : lang === 'bn'
+          ? `${scoringTeam} গোল করেছে · ${n1}-${n2}`
+          : `${scoringTeam} scores! · ${n1}-${n2}`,
+      eventKey: `goal-${next.id}-${n1}-${n2}-${goals.length}`
+    };
+  }
+
+  if (nextCards.length > prevCards.length) {
+    const newestCard = nextCards[nextCards.length - 1];
+    if (newestCard?.type === 'red') {
+      const cardTeam = newestCard.team === 'team2' ? (next.team2 || 'Away') : (next.team1 || 'Home');
+      return {
+        type: 'red_card',
+        visible: true,
+        showAnimation: true,
+        teamName: cardTeam,
+        playerName: newestCard.player,
+        totalScore: `${next.team1 || 'T1'} ${n1} - ${n2} ${next.team2 || 'T2'}`,
+        subLabel: `${newestCard.player} (${cardTeam}) · ${newestCard.minute || ''}`.trim(),
+        eventKey: `rc-${next.id}-${nextCards.length}`
+      };
+    }
+  }
+
+  return null;
 }
 
 function normalizeName(name?: string | null): string {
@@ -985,6 +1008,22 @@ const CelebrationVideoCanvas: React.FC<CelebrationVideoCanvasProps> = ({
           spawnBurst(w * 0.5, gy + goalH * 0.45, 34, ['#60a5fa', '#fbbf24', '#34d399', '#ffffff'], 5);
         }
         if (p < 0.15) burstFired1 = false;
+      } else if (type === 'red_card') {
+        const cardScale = 0.9 + Math.sin(elapsed * 5) * 0.08;
+        ctx.save();
+        ctx.translate(w * 0.5, h * 0.48);
+        ctx.scale(cardScale, cardScale);
+        ctx.rotate(-0.08);
+        ctx.fillStyle = '#ef4444';
+        ctx.shadowColor = '#ef4444';
+        ctx.shadowBlur = 20;
+        ctx.fillRect(-16, -24, 32, 48);
+        ctx.restore();
+        if (p >= 0.3 && !burstFired1) {
+          burstFired1 = true;
+          spawnBurst(w * 0.5, h * 0.48, 22, ['#ef4444', '#fbbf24', '#ffffff'], 4);
+        }
+        if (p < 0.15) burstFired1 = false;
       }
 
       // Render physics particles
@@ -1479,6 +1518,18 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
       );
     }
 
+    if (celebration.type === 'red_card') {
+      return (
+        <div className="relative z-10 flex flex-col items-center gap-2">
+          <motion.div
+            animate={{ scale: [1, 1.12, 1], rotate: [-6, 6, -6] }}
+            transition={{ duration: 0.7, repeat: Infinity }}
+            className="w-10 h-14 rounded-lg bg-gradient-to-br from-red-400 to-red-700 border-2 border-red-200 shadow-lg shadow-red-500/50"
+          />
+        </div>
+      );
+    }
+
     return <UserMinus size={56} className="relative z-10 text-red-500" />;
   };
 
@@ -1492,6 +1543,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
         return t.celebrationWicket;
       case 'goal':
         return lang === 'bn' ? 'গোল!' : 'GOAL!';
+      case 'red_card':
+        return lang === 'bn' ? 'লাল কার্ড!' : 'RED CARD!';
       case 'hat_trick':
         return lang === 'bn' ? 'হ্যাটট্রিক!' : 'HAT-TRICK!';
       case 'five_wickets':
@@ -1521,6 +1574,8 @@ export const CricketCelebrationOverlay: React.FC<CricketCelebrationOverlayProps>
         return lang === 'bn' ? 'উইকেটের পতন' : 'WICKET FALLS';
       case 'goal':
         return lang === 'bn' ? 'গোল হাইলাইট' : 'GOAL REPLAY';
+      case 'red_card':
+        return lang === 'bn' ? 'ডিসিপ্লিন রিপ্লে' : 'RED CARD';
       case 'hat_trick':
         return lang === 'bn' ? 'ঐতিহাসিক হ্যাটট্রিক' : 'TRIPLE STRIKE';
       case 'five_wickets':

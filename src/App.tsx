@@ -14117,10 +14117,10 @@ export default function App() {
                               </span>
                             </button>
                           ) : (
-                            <span className="text-[9px] text-slate-400 font-medium">
+                            <span className="text-[9px] text-slate-400 font-medium hidden sm:inline">
                               {lang === 'bn'
-                                ? `সারি ১ (${effectiveLineupPool.length}/৩ ম্যাচ) • ৩টির বেশি হলে ২,৩,৪... সারি হবে`
-                                : `Row 1 (${effectiveLineupPool.length}/3) • >3 matches creates Row 2, 3, 4...`}
+                                ? `সারি ১ (${effectiveLineupPool.length}/৩ ম্যাচ)`
+                                : `Row 1 (${effectiveLineupPool.length}/3)`}
                             </span>
                           )}
                         </div>
@@ -14985,7 +14985,6 @@ export default function App() {
                               onOpenSyncModal={() => setIsLiveMatchModalOpen(true)}
                               onFetchLive={fetchLiveMatchData}
                               onOpenAdmin={() => setIsLinksModalOpen(true)}
-                              onTriggerCelebration={triggerCelebration}
                               lang={lang}
                             />
                           </div>
@@ -15067,7 +15066,6 @@ export default function App() {
                               }
                               onDeleteMatch={() => deleteMatch(match.id)}
                               onOpenPlayerProfile={(name, team) => setPlayerProfileTarget({ name, team })}
-                              onTriggerCelebration={triggerCelebration}
                               resolvedBattingInfo={resolveCricketMatchTeamsAndScores(match, isUpcomingMatch)}
                             />
                           </div>

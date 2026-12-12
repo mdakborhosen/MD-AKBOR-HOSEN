@@ -3,7 +3,7 @@ import {
   Clock, Share2, Plus, Trash2, Edit3, Check, X, 
   RefreshCw, Activity
 } from 'lucide-react';
-import { MatchState, FootballGoalEvent, FootballCardEvent, FootballStats, getShortTeamName } from '../types';
+import { MatchState, FootballGoalEvent, FootballCardEvent, FootballStats, getFootballDisplayTeamName } from '../types';
 import { MatchCountdownBadge } from './MatchCountdown';
 import { LiveMatchVideoAnimation } from './LiveMatchVideoAnimation';
 import { toast } from 'sonner';
@@ -78,8 +78,8 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
       score2 === 0 &&
       ['upcoming', 'not started', 'pre', 'scheduled', ''].includes(rawMin.toLowerCase().trim()))
   );
-  const shortT1 = getShortTeamName(match.team1, 'T1');
-  const shortT2 = getShortTeamName(match.team2, 'T2');
+  const displayT1 = getFootballDisplayTeamName(match.team1, 'Home');
+  const displayT2 = getFootballDisplayTeamName(match.team2, 'Away');
   const minute = isFinished ? 'FT' : isUpc ? 'Upcoming' : rawMin;
   const period = isFinished ? 'FT' : isUpc ? 'Not started' : rawPer;
   const goals = isUpc ? [] : (match.footballGoals || []);
@@ -245,17 +245,17 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
   const footballBannerTitle = isUpc
     ? (lang === 'bn' ? 'ম্যাচ শুরু হওয়ার অপেক্ষায়' : 'Upcoming Kickoff')
     : isFinished
-      ? (lang === 'bn' ? `পূর্ণ সময় (FT) • ${shortT1} ${score1} - ${score2} ${shortT2}` : `Full Time • ${shortT1} ${score1} - ${score2} ${shortT2}`)
+      ? (lang === 'bn' ? `পূর্ণ সময় (FT) • ${displayT1} ${score1} - ${score2} ${displayT2}` : `Full Time • ${displayT1} ${score1} - ${score2} ${displayT2}`)
       : period === 'HT'
-        ? (lang === 'bn' ? `বিরতি (HT) • ${shortT1} ${score1} - ${score2} ${shortT2}` : `Half Time • ${shortT1} ${score1} - ${score2} ${shortT2}`)
+        ? (lang === 'bn' ? `বিরতি (HT) • ${displayT1} ${score1} - ${score2} ${displayT2}` : `Half Time • ${displayT1} ${score1} - ${score2} ${displayT2}`)
         : lastGoal && String(match.liveStatusText || '').toLowerCase().includes('goal')
           ? `⚽ GOAL! ${lastGoal.player} (${lastGoal.minute})`
-          : `${shortT1} ${score1} - ${score2} ${shortT2} • ${minute}`;
+          : `${displayT1} ${score1} - ${score2} ${displayT2} • ${minute}`;
   const footballBannerSub = isUpc
     ? (match.footballVenue || (lang === 'bn' ? 'কিকঅফ কাউন্টডাউন' : 'Match Countdown'))
     : (match.liveStatusText && match.liveStatusText.trim().length > 0)
       ? match.liveStatusText
-      : `${shortT1} ${poss1}% ⚽ ${poss2}% ${shortT2}`;
+      : `${displayT1} ${poss1}% ⚽ ${poss2}% ${displayT2}`;
 
   return (
     <div className="w-full flex flex-col gap-4">
@@ -331,8 +331,8 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
             >
               🏰
             </a>
-            <h2 className="text-base sm:text-xl font-black text-white tracking-tight truncate max-w-full" title={match.team1 || 'Team 1'}>
-              {shortT1}
+            <h2 className="text-sm sm:text-lg font-black text-white tracking-tight leading-tight break-words line-clamp-2 max-w-full px-1" title={displayT1}>
+              {displayT1}
             </h2>
             <span className="text-[11px] uppercase font-black text-[#4b83f2] tracking-wider mt-0.5">HOME</span>
             {/* Inline Team 1 Goal Scorers */}
@@ -452,8 +452,8 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
             >
               ⚔️
             </a>
-            <h2 className="text-base sm:text-xl font-black text-white tracking-tight truncate max-w-full" title={match.team2 || 'Team 2'}>
-              {shortT2}
+            <h2 className="text-sm sm:text-lg font-black text-white tracking-tight leading-tight break-words line-clamp-2 max-w-full px-1" title={displayT2}>
+              {displayT2}
             </h2>
             <span className="text-[11px] uppercase font-black text-[#14b8a6] tracking-wider mt-0.5">AWAY</span>
             {/* Inline Team 2 Goal Scorers */}
@@ -619,8 +619,8 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
                 onChange={e => setGoalTeam(e.target.value as 'team1' | 'team2')}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white outline-none focus:border-blue-500"
               >
-                <option value="team1">{shortT1}</option>
-                <option value="team2">{shortT2}</option>
+                <option value="team1">{displayT1}</option>
+                <option value="team2">{displayT2}</option>
               </select>
             </div>
 
@@ -660,7 +660,7 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
           <div className="space-y-2.5">
             {goals.map((g, idx) => {
               const isT1 = g.team === 'team1';
-              const teamName = isT1 ? shortT1 : shortT2;
+              const teamName = isT1 ? displayT1 : displayT2;
               return (
                 <div
                   key={g.id || idx}
@@ -759,8 +759,8 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
                 onChange={e => setCardTeam(e.target.value as 'team1' | 'team2')}
                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white outline-none"
               >
-                <option value="team1">{shortT1}</option>
-                <option value="team2">{shortT2}</option>
+                <option value="team1">{displayT1}</option>
+                <option value="team2">{displayT2}</option>
               </select>
               <select
                 value={cardType}
@@ -794,7 +794,7 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
                   <span className="text-lg select-none">{c.type === 'red' ? '🟥' : '🟨'}</span>
                   <span className="font-mono font-bold text-xs sm:text-sm text-slate-400">{c.minute}</span>
                   <span className="text-xs sm:text-sm font-black text-white truncate">{c.player}</span>
-                  <span className="text-xs text-slate-400 truncate">({c.team === 'team1' ? shortT1 : shortT2})</span>
+                  <span className="text-xs text-slate-400 truncate">({c.team === 'team1' ? displayT1 : displayT2})</span>
                 </div>
                 <button
                   type="button"
@@ -825,10 +825,10 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="text-blue-400 hover:underline flex items-center gap-1 truncate max-w-[120px]"
-              title={lang === 'bn' ? `${match.team1} - সোর্স লিংক ওপেন করুন` : `Open source link for ${match.team1}`}
+              title={lang === 'bn' ? `${displayT1} - সোর্স লিংক ওপেন করুন` : `Open source link for ${displayT1}`}
             >
               <span>🏰</span>
-              <span className="truncate">{shortT1}</span>
+              <span className="truncate">{displayT1}</span>
             </a>
             <span className="text-slate-400">vs</span>
             <a
@@ -836,10 +836,10 @@ export const FootballMatchArena: React.FC<FootballMatchArenaProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="text-cyan-400 hover:underline flex items-center gap-1 truncate max-w-[130px]"
-              title={lang === 'bn' ? `${match.team2} - সোর্স লিংক ওপেন করুন` : `Open source link for ${match.team2}`}
+              title={lang === 'bn' ? `${displayT2} - সোর্স লিংক ওপেন করুন` : `Open source link for ${displayT2}`}
             >
               <span>⚔️</span>
-              <span className="truncate">{shortT2}</span>
+              <span className="truncate">{displayT2}</span>
             </a>
           </div>
         </div>

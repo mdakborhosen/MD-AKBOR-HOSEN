@@ -22,6 +22,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 let serverInstance: any = null;
+let viteInstance: any = null;
 
 process.on("uncaughtException", (err) => {
   console.error("[Uncaught Exception]", err);
@@ -29,22 +30,19 @@ process.on("uncaughtException", (err) => {
 process.on("unhandledRejection", (reason) => {
   console.error("[Unhandled Rejection]", reason);
 });
-process.on("SIGTERM", () => {
-  console.log("[Server] SIGTERM received, shutting down immediately...");
+const gracefulShutdown = (signal: string) => {
+  console.log(`[Server] ${signal} received, shutting down immediately...`);
+  try {
+    viteInstance?.close?.().catch?.(() => {});
+  } catch {}
   try {
     serverInstance?.closeAllConnections?.();
     serverInstance?.close();
   } catch {}
   process.exit(0);
-});
-process.on("SIGINT", () => {
-  console.log("[Server] SIGINT received, shutting down immediately...");
-  try {
-    serverInstance?.closeAllConnections?.();
-    serverInstance?.close();
-  } catch {}
-  process.exit(0);
-});
+};
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 
 // Ensure data directory exists for cloud backup (fallback to /tmp if container root is read-only)
 let DATA_DIR = path.join(process.cwd(), "data");
@@ -5896,6 +5894,151 @@ async function parseLiveCricketUrlCore(
     }
   }
 
+  // Enrich any generic wicket tokens ('W', 'W+1', 'Wkt', etc.) in recentOvers, recentBalls, and liveBallEvent
+  // using lastWicketMethod and dismissed batters from activeBattingStats so multiple wickets in an over never stay generic 'W'.
+  if (!upcomingDetected) {
+    const classifyServerDismissalLabel = (rawWt?: string): string | null => {
+      const s = String(rawWt || "").trim();
+      if (!s || /^(?:out|not\s*out|yet\s*to\s*bat|wicket|wickets|w)$/i.test(s)) return null;
+      if (/\bstump(?:ed)?\b|^st(?:\+\d+)?(?:\s|$)|স্টাম্প/i.test(s)) return "Stumped";
+      if (/\bhit[\s_-]*wicket\b|^hw(?:\+\d+)?(?:\s|$)|হিট[\s_-]*উইকেট/i.test(s)) return "Hit Wicket";
+      if (/\bretired/i.test(s) || /^ret\b|রিটায়ার্ড/i.test(s)) return "Retired Out";
+      if (/\blbw\b|leg\s*bye\s*wicket|এলবিডব্লিউ/i.test(s)) return "LBW";
+      if (/\brun[\s_-]*out\b|^ro(?:\+\d+)?(?:\s|$)|^r(?:\+\d+)?(?:\s|$)|রান[\s_-]*আউট/i.test(s)) return "Run Out";
+      if (/\bcaught\b|\bc\s*&\s*b\b|^c(?:\+\d+)?(?:\s|$)|ক্যাচ|কট/i.test(s)) return "Caught";
+      if (/\bbowled\b|^b(?:\+\d+)?(?:\s|$)|বোল্ড/i.test(s)) return "Bowled";
+      return null;
+    };
+
+    const isGenericWktTok = (tok: string): boolean =>
+      /^(?:W|Wkt|Wicket|Wickets|Out)(?:\+\d+)?$/i.test(String(tok || "").trim());
+
+    const applyMethodToGenericWkt = (tok: string, methodLabel: string): string => {
+      const m = String(tok || "").trim().match(/\+(\d+)$/);
+      return m ? `${methodLabel}+${m[1]}` : methodLabel;
+    };
+
+    const outBattersWithMethods = (Array.isArray(activeBattingStats) ? activeBattingStats : [])
+      .filter((p: any) => p && p.isOut)
+      .map((p: any) => ({
+        name: String(p.name || "").trim(),
+        wicketType: String(p.wicketType || "").trim(),
+        method: classifyServerDismissalLabel(p.wicketType),
+      }))
+      .filter((x) => Boolean(x.method)) as Array<{ name: string; wicketType: string; method: string }>;
+
+    const lwNorm = String(lastWicketBatter || "").trim().toLowerCase();
+    const newestMethodFromSv3 = classifyServerDismissalLabel(lastWicketMethod);
+    const activeBowlerSurname = String(bowler || "")
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean)
+      .pop() || "";
+
+    // Build chronological candidate dismissal labels for recent generic 'W' occurrences (oldest -> newest)
+    const remainingOutPool = [...outBattersWithMethods];
+    let lwEntry: { name: string; wicketType: string; method: string } | undefined;
+    if (lwNorm) {
+      const lwIdx = remainingOutPool.findIndex(
+        (x) => x.name.toLowerCase() === lwNorm || x.name.toLowerCase().includes(lwNorm) || lwNorm.includes(x.name.toLowerCase())
+      );
+      if (lwIdx !== -1) {
+        lwEntry = remainingOutPool.splice(lwIdx, 1)[0];
+      }
+    }
+    const newestMethod = newestMethodFromSv3 || lwEntry?.method || null;
+
+    // Prioritize remaining dismissed batters whose bowler matches the active bowler, keeping original order within each group
+    const matchingBowlerOuts = activeBowlerSurname.length >= 3
+      ? remainingOutPool.filter((x) => x.wicketType.toLowerCase().includes(activeBowlerSurname))
+      : [];
+    const otherOuts = activeBowlerSurname.length >= 3
+      ? remainingOutPool.filter((x) => !x.wicketType.toLowerCase().includes(activeBowlerSurname))
+      : remainingOutPool;
+    const orderedEarlierPool = [...otherOuts, ...matchingBowlerOuts];
+
+    const collectGenericPositions = () => {
+      const posList: Array<{ ovIdx: number; ballIdx: number }> = [];
+      for (let oi = 0; oi < recentOversListStructured.length; oi++) {
+        const balls = recentOversListStructured[oi]?.balls || [];
+        for (let bi = 0; bi < balls.length; bi++) {
+          if (isGenericWktTok(balls[bi])) {
+            posList.push({ ovIdx: oi, ballIdx: bi });
+          }
+        }
+      }
+      return posList;
+    };
+
+    const genericPositions = collectGenericPositions();
+    if (genericPositions.length > 0) {
+      const assignedLabels: Array<string | null> = new Array(genericPositions.length).fill(null);
+      if (newestMethod) {
+        assignedLabels[genericPositions.length - 1] = newestMethod;
+      }
+      const needEarlierCount = newestMethod ? genericPositions.length - 1 : genericPositions.length;
+      if (needEarlierCount > 0 && orderedEarlierPool.length > 0) {
+        const tailSlice = orderedEarlierPool.slice(-needEarlierCount);
+        const startOffset = Math.max(0, needEarlierCount - tailSlice.length);
+        for (let i = 0; i < tailSlice.length; i++) {
+          assignedLabels[startOffset + i] = tailSlice[i].method;
+        }
+      }
+      for (let i = 0; i < genericPositions.length; i++) {
+        const method = assignedLabels[i];
+        if (!method) continue;
+        const { ovIdx, ballIdx } = genericPositions[i];
+        const origTok = recentOversListStructured[ovIdx].balls[ballIdx];
+        recentOversListStructured[ovIdx].balls[ballIdx] = applyMethodToGenericWkt(origTok, method);
+      }
+
+      // Rebuild recentBalls from recentOversListStructured if they share the tail, or replace generic 'W' entries in recentBalls
+      const flattenedOversBalls = recentOversListStructured.flatMap((o) => o.balls || []);
+      if (flattenedOversBalls.length > 0 && recentBalls.length <= flattenedOversBalls.length) {
+        recentBalls.length = 0;
+        recentBalls.push(...flattenedOversBalls);
+      } else {
+        const rbGenericPositions: number[] = [];
+        for (let rbi = 0; rbi < recentBalls.length; rbi++) {
+          if (isGenericWktTok(recentBalls[rbi])) rbGenericPositions.push(rbi);
+        }
+        const offset = Math.max(0, rbGenericPositions.length - assignedLabels.length);
+        for (let i = 0; i < assignedLabels.length && offset + i < rbGenericPositions.length; i++) {
+          const method = assignedLabels[i];
+          if (method) {
+            const targetIdx = rbGenericPositions[offset + i];
+            recentBalls[targetIdx] = applyMethodToGenericWkt(recentBalls[targetIdx], method);
+          }
+        }
+      }
+    } else if (recentBalls.length > 0 && (newestMethod || orderedEarlierPool.length > 0)) {
+      const rbGenericPositions: number[] = [];
+      for (let rbi = 0; rbi < recentBalls.length; rbi++) {
+        if (isGenericWktTok(recentBalls[rbi])) rbGenericPositions.push(rbi);
+      }
+      if (rbGenericPositions.length > 0) {
+        if (newestMethod) {
+          const lastIdx = rbGenericPositions[rbGenericPositions.length - 1];
+          recentBalls[lastIdx] = applyMethodToGenericWkt(recentBalls[lastIdx], newestMethod);
+        }
+        const earlierRbCount = newestMethod ? rbGenericPositions.length - 1 : rbGenericPositions.length;
+        const tailSlice = orderedEarlierPool.slice(-earlierRbCount);
+        for (let i = 0; i < tailSlice.length; i++) {
+          const targetIdx = rbGenericPositions[Math.max(0, earlierRbCount - tailSlice.length) + i];
+          recentBalls[targetIdx] = applyMethodToGenericWkt(recentBalls[targetIdx], tailSlice[i].method);
+        }
+      }
+    }
+
+    if (liveBallEvent && isGenericWktTok(liveBallEvent)) {
+      const resolvedEventMethod = newestMethod || orderedEarlierPool[orderedEarlierPool.length - 1]?.method;
+      if (resolvedEventMethod) {
+        liveBallEvent = applyMethodToGenericWkt(liveBallEvent, resolvedEventMethod);
+      }
+    }
+  }
+
   const finalResult = {
     success: true,
     sport: "cricket",
@@ -5994,10 +6137,13 @@ function parseBetSlipDirectText(extractedText?: string) {
 
 async function startServer() {
   const app = express();
+  const portEqArg = process.argv.find((arg) => arg.startsWith("--port=") || arg.startsWith("-p="));
   const portArgIdx = process.argv.findIndex((arg) => arg === "--port" || arg === "-p");
-  const cliPort = portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null;
+  const cliPort = portEqArg
+    ? Number(portEqArg.split("=")[1])
+    : (portArgIdx !== -1 && process.argv[portArgIdx + 1] ? Number(process.argv[portArgIdx + 1]) : null);
   const isDev = process.env.NODE_ENV !== "production" || process.argv.some((a) => a.includes("tsx"));
-  const PORT = cliPort || (isDev ? 3000 : (Number(process.env.PORT) || 3000));
+  const PORT = (cliPort && !Number.isNaN(cliPort)) ? cliPort : (isDev ? 3000 : (Number(process.env.PORT) || 3000));
 
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ extended: true, limit: "50mb" }));
@@ -9130,11 +9276,12 @@ self.addEventListener('activate', () => self.clients.claim());
     });
 
     srv.on("error", (err: any) => {
-      if (err?.code === "EADDRINUSE" && attempt <= 20) {
-        console.warn(`[Server] Port ${PORT} busy (attempt ${attempt}/20), retrying in 250ms...`);
+      if (err?.code === "EADDRINUSE" && attempt <= 40) {
+        console.warn(`[Server] Port ${PORT} busy (attempt ${attempt}/40), retrying in 250ms...`);
         setTimeout(() => bindServerWithRetry(attempt + 1), 250);
       } else {
         console.error("[Server] Failed to bind port:", err);
+        process.exit(1);
       }
     });
   };
@@ -9145,9 +9292,10 @@ self.addEventListener('activate', () => self.clients.claim());
     try {
       const { createServer: createViteServer } = await import("vite");
       const vite = await createViteServer({
-        server: { middlewareMode: true, hmr: false },
+        server: { middlewareMode: true, hmr: false, ws: false },
         appType: "spa",
       });
+      viteInstance = vite;
       viteMiddleware = vite.middlewares;
       console.log("[Server] Vite dev middleware mounted successfully");
     } catch (viteErr: any) {

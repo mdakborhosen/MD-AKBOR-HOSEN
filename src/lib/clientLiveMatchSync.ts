@@ -4,6 +4,8 @@
  * GitHub Pages, Netlify, and Vercel where the Express server.ts is not running.
  */
 
+import { enrichRecentOversWithDismissals, isGenericWicketToken, classifyCricketDismissalLabel } from '../utils/batterStatsSync';
+
 export interface ClientParsedLiveScore {
   success: boolean;
   sport: 'cricket' | 'football';
@@ -51,6 +53,21 @@ export interface ClientParsedLiveScore {
   footballScore2?: number;
   footballMinute?: string;
   footballPeriod?: string;
+  footballGoals?: Array<{ id: string; minute: string; player: string; team: 'team1' | 'team2'; isPenalty?: boolean; isOwnGoal?: boolean }>;
+  footballCards?: Array<{ id: string; minute: string; player: string; team: 'team1' | 'team2'; type: 'yellow' | 'red' }>;
+  footballStats?: {
+    possession: [number, number];
+    shots: [number, number];
+    shotsOnTarget: [number, number];
+    corners: [number, number];
+    fouls: [number, number];
+    yellowCards: [number, number];
+    redCards: [number, number];
+    offsides: [number, number];
+  };
+  footballVenue?: string;
+  noLiveFeedMatch?: boolean;
+  isFallback?: boolean;
   lastUpdated: string;
   isClientFallback?: boolean;
 }
@@ -61,7 +78,7 @@ const CORS_PROXIES = [
   (url: string) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
 ];
 
-async function fetchWithCorsProxy(url: string, timeoutMs = 6500): Promise<string | null> {
+async function fetchWithCorsProxy(url: string, timeoutMs = 6500, minLen = 200): Promise<string | null> {
   for (const getProxyUrl of CORS_PROXIES) {
     try {
       const proxyUrl = getProxyUrl(url);
@@ -74,13 +91,37 @@ async function fetchWithCorsProxy(url: string, timeoutMs = 6500): Promise<string
       clearTimeout(timer);
       if (res.ok) {
         const text = await res.text();
-        if (text && text.length > 200) {
+        if (text && text.length > minLen) {
           return text;
         }
       }
     } catch {
       // Try next proxy
     }
+  }
+  return null;
+}
+
+async function fetchJsonWithCorsFallback(url: string, timeoutMs = 4500): Promise<any | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    });
+    clearTimeout(timer);
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // Fall back to CORS proxy for endpoints without Access-Control-Allow-Origin
+  }
+  const proxied = await fetchWithCorsProxy(url, timeoutMs + 1500, 10);
+  if (proxied) {
+    try {
+      return JSON.parse(proxied);
+    } catch {}
   }
   return null;
 }
@@ -728,6 +769,24 @@ export function parseClientCricketHtml(
           liveBowlerStats = { name: lastBw.name, wickets: lastBw.wickets, runs: lastBw.runs, overs: lastBw.overs, maidens: lastBw.maidens, economy: lastBw.economy };
         }
 
+        const enrichedOversRes = enrichRecentOversWithDismissals({
+          recentOvers: recentOvers.length > 0 ? recentOvers : undefined,
+          recentBalls,
+          battingStats: cleanActiveBat,
+          lastWicketBatter,
+          lastWicketMethod,
+          activeBowlerName: bowler,
+          useShortCodes: false,
+        });
+        const finalRecentOvers = enrichedOversRes.recentOvers;
+        const finalRecentBalls = enrichedOversRes.recentBalls || recentBalls;
+        let finalLiveBallEvent = liveBallEvent;
+        if (finalLiveBallEvent && isGenericWicketToken(finalLiveBallEvent)) {
+          const fallbackMethod = classifyCricketDismissalLabel(lastWicketMethod) ||
+            classifyCricketDismissalLabel(finalRecentBalls[finalRecentBalls.length - 1]);
+          if (fallbackMethod) finalLiveBallEvent = fallbackMethod;
+        }
+
         return {
           success: true,
           sport: 'cricket',
@@ -748,10 +807,10 @@ export function parseClientCricketHtml(
           team1Score,
           team2Score,
           statusText: statusText || `${team1 || 'Team 1'} vs ${team2 || 'Team 2'}`,
-          recentBalls,
-          recentOvers: recentOvers.length > 0 ? recentOvers : undefined,
-          lastBallSymbol: recentBalls[recentBalls.length - 1],
-          liveBallEvent,
+          recentBalls: finalRecentBalls,
+          recentOvers: finalRecentOvers && finalRecentOvers.length > 0 ? finalRecentOvers : undefined,
+          lastBallSymbol: finalRecentBalls[finalRecentBalls.length - 1],
+          liveBallEvent: finalLiveBallEvent,
           batsmen: batsmen.length > 0 ? batsmen : undefined,
           battingStats: cleanActiveBat.length > 0 ? cleanActiveBat : undefined,
           team1BattingStats: team1BattingStats.length > 0 ? team1BattingStats : undefined,
@@ -856,6 +915,704 @@ export function parseClientCricketHtml(
 }
 
 /**
+ * Extract football team names from any Sofascore / FotMob / Flashscore / ESPN / 365Scores / LiveScore URL
+ */
+const CLIENT_KNOWN_MULTIWORD_FOOTBALL_TEAMS = [
+  'brighton-and-hove-albion', 'wolverhampton-wanderers', 'bosnia-and-herzegovina',
+  'paris-saint-germain', 'fatsa-belediyespor', 'sebat-genclikspor', 'republic-of-ireland',
+  'manchester-united', 'borussia-dortmund', 'tottenham-hotspur', 'nottingham-forest',
+  'bashundhara-kings', 'yeni-malatyaspor', 'bayer-leverkusen', 'newcastle-united',
+  'sheffield-united', 'northern-ireland', 'fatih-karagumruk', 'adana-demirspor',
+  'alanya-1221-fsk', 'atletico-madrid', 'manchester-city', 'west-ham-united',
+  'athletic-bilbao', 'north-macedonia', 'alanya-1221-fk', 'crystal-palace',
+  'leicester-city', 'rayo-vallecano', 'czech-republic', 'dhaka-abahani',
+  'orduspor-1967', 'bayern-munich', 'real-sociedad', 'athletic-club',
+  'united-states', 'kars-36-spor', 'gaziantep-fk', 'aston-villa',
+  'inter-miami', 'inter-milan', 'real-madrid', 'al-nassr', 'al-hilal',
+  'mahar-united', 'hantharwady-united', 'fc-alashkert', 'urartu-fc', 'fc-urartu',
+  'south-korea', 'saudi-arabia', 'new-zealand', 'costa-rica', 'ivory-coast', 'south-africa',
+];
+
+function isValidClientFootballName(s?: string): boolean {
+  return Boolean(
+    s &&
+    !/^(?:team\s*[12ab]|টিম\s*[এবি১২12]|দল\s*[এবি১২12]|tm[12ab]|t[12]|home|away|match\s*\d*)$/i.test(s.trim())
+  );
+}
+
+function formatClientSlugTeam(slug: string): string {
+  return slug
+    .replace(/-/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (l) => l.toUpperCase());
+}
+
+export function extractFootballTeamsFromUrlClient(inputUrl: string): { team1: string; team2: string; fromUrl: boolean } {
+  try {
+    const cleanScheme = inputUrl.split('#')[0].split('?')[0].trim().replace(/^[a-z0-9]+:\/\//i, '');
+    const parts = cleanScheme.split('/').filter(Boolean);
+    const ignoreSegments = new Set([
+      'www.sofascore.com', 'sofascore.com', 'www.fotmob.com', 'fotmob.com',
+      'www.flashscore.com', 'flashscore.com', 'flashscore.mobi', 'www.flashscore.in', 'flashscore.in',
+      'www.livescore.com', 'livescore.com', 'www.goal.com', 'goal.com',
+      'onefootball.com', 'www.onefootball.com', 'www.365scores.com', '365scores.com',
+      'www.espn.com', 'espn.com', 'm.espn.com', 'www.aiscore.com', 'aiscore.com',
+      'www.besoccer.com', 'besoccer.com', 'www.soccerway.com', 'soccerway.com',
+      'www.futbol24.com', 'futbol24.com',
+      'en', 'en-us', 'en-gb', 'bn', 'es', 'pt', 'de', 'fr', 'it',
+      'football', 'soccer', 'match', 'matches', 'game', 'games', 'scores',
+      'live', 'fixtures', 'results', 'h2h', 'summary', 'lineups', 'stats',
+      'tracker', 'tournament', 'tournaments', 'event', 'events',
+      'spain', 'england', 'italy', 'germany', 'france', 'europe', 'world',
+      'south-america', 'asia', 'international', 'laliga', 'la-liga',
+      'premier-league', 'english-premier-league', 'champions-league',
+      'uefa-champions-league', 'serie-a', 'bundesliga', 'ligue-1',
+      'copa-america', 'saudi-pro-league', 'mls', 'club-friendly-games',
+      'world-cup', 'euro', 'uefa-nations-league', 'nations-league',
+    ]);
+
+    const hyphenCandidates = parts.filter((seg) => {
+      const lower = seg.toLowerCase();
+      if (ignoreSegments.has(lower)) return false;
+      if (/^\d+$/.test(seg)) return false;
+      if (!seg.includes('-')) return false;
+      return true;
+    });
+
+    const vsSegment = hyphenCandidates.find((s) => /-vs-|-v-/i.test(s));
+    const chosenSlug = (vsSegment || hyphenCandidates[hyphenCandidates.length - 1] || '')
+      .replace(/-(?:live|scores?|match|updates?|preview|highlights?|stream|today|upcoming|not-started)$/gi, '')
+      .replace(/(?:-|_)\d{5,}$/g, '')
+      .toLowerCase();
+
+    if (!chosenSlug) {
+      return { team1: 'Team 1', team2: 'Team 2', fromUrl: false };
+    }
+
+    if (/-vs-|-v-/i.test(chosenSlug)) {
+      const [raw1, raw2] = chosenSlug.split(/-vs-|-v-/i);
+      const t1 = formatClientSlugTeam(raw1 || '');
+      const t2 = formatClientSlugTeam(raw2 || '');
+      if (t1 && t2) return { team1: t1, team2: t2, fromUrl: true };
+    }
+
+    for (const known of CLIENT_KNOWN_MULTIWORD_FOOTBALL_TEAMS) {
+      if (chosenSlug.startsWith(known + '-')) {
+        const rest = chosenSlug.slice(known.length + 1);
+        if (rest) return { team1: formatClientSlugTeam(known), team2: formatClientSlugTeam(rest), fromUrl: true };
+      }
+      if (chosenSlug.endsWith('-' + known)) {
+        const first = chosenSlug.slice(0, chosenSlug.length - known.length - 1);
+        if (first) return { team1: formatClientSlugTeam(first), team2: formatClientSlugTeam(known), fromUrl: true };
+      }
+    }
+
+    const rawWords = chosenSlug.split('-').filter(Boolean);
+    const mergedWords: string[] = [];
+    const prefixSet = new Set(['fc', 'ac', 'as', 'cf', 'sc', 'fk', 'sk', 'cd', 'ud', 'sd', 'ca', 'nk', 'hnk', 'afc', 'real', 'inter', 'dinamo', 'dynamo', 'spartak', 'lokomotiv', 'athletic', 'atletico', 'sporting', 'royal']);
+    const suffixRegex = /^(?:spor|belediyespor|fsk|fk|sk|fc|cf|sc|fa|as|club|united|city|town|rovers|wanderers|albion|hotspur|athletic|u17|u19|u20|u21|u23|women)$/i;
+    let pendingPrefix = '';
+    for (let i = 0; i < rawWords.length; i++) {
+      const w = rawWords[i];
+      if (/^\d+$/.test(w) && mergedWords.length > 0) {
+        mergedWords[mergedWords.length - 1] = `${mergedWords[mergedWords.length - 1]}-${w}`;
+      } else if (suffixRegex.test(w) && mergedWords.length > 0 && !pendingPrefix) {
+        if (
+          /^(?:fc|ac|as|cf|sc|fk|sk)$/i.test(w) &&
+          i < rawWords.length - 1 &&
+          !suffixRegex.test(rawWords[i + 1]) &&
+          mergedWords.length === 1 &&
+          i >= 2
+        ) {
+          pendingPrefix = w;
+        } else {
+          mergedWords[mergedWords.length - 1] = `${mergedWords[mergedWords.length - 1]}-${w}`;
+        }
+      } else if (prefixSet.has(w) && i < rawWords.length - 1 && !pendingPrefix) {
+        pendingPrefix = w;
+      } else if (pendingPrefix) {
+        mergedWords.push(`${pendingPrefix}-${w}`);
+        pendingPrefix = '';
+      } else {
+        mergedWords.push(w);
+      }
+    }
+    if (pendingPrefix) mergedWords.push(pendingPrefix);
+
+    if (mergedWords.length >= 2) {
+      const mid = Math.ceil(mergedWords.length / 2);
+      return {
+        team1: formatClientSlugTeam(mergedWords.slice(0, mid).join('-')),
+        team2: formatClientSlugTeam(mergedWords.slice(mid).join('-')),
+        fromUrl: true,
+      };
+    }
+  } catch {}
+  return { team1: 'Team 1', team2: 'Team 2', fromUrl: false };
+}
+
+function cleanFootballAscii(s: string): string {
+  return String(s || '')
+    .replace(/[ıİ]/g, 'i')
+    .replace(/[ğĞ]/g, 'g')
+    .replace(/[üÜ]/g, 'u')
+    .replace(/[şŞ]/g, 's')
+    .replace(/[öÖ]/g, 'o')
+    .replace(/[çÇ]/g, 'c')
+    .replace(/ß/g, 'ss')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+const CLIENT_GENERIC_FB_NORMS = new Set([
+  'team1', 'team2', 'united', 'city', 'town', 'rovers', 'wanderers', 'athletic',
+  'albion', 'county', 'olympic', 'real', 'inter', 'dynamo', 'dinamo', 'sparta',
+  'spor', 'belediye', 'belediyespor', 'fc', 'sc', 'fk', 'sk', 'ac', 'as', 'cf',
+]);
+
+function normalizeFootballClientTeam(s: string): string {
+  return cleanFootballAscii(s)
+    .replace(/\b(?:fc|cf|sc|afc|ac|club|de|cd|ud|rcd|fk|nk|hnk|sk|bk|as|fsk|sporting)\b/g, '')
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+let clientEspnCache: { time: number; events: any[] } = { time: 0, events: [] };
+let client365GamesCache: { time: number; games: any[] } = { time: 0, games: [] };
+let clientLiveScoreCache: { time: number; stages: any[] } = { time: 0, stages: [] };
+
+/**
+ * Direct ESPN Soccer client resolver (ESPN supports Access-Control-Allow-Origin: *)
+ */
+async function fetchClientEspnSoccer(
+  targetUrl: string,
+  hintTeam1?: string,
+  hintTeam2?: string
+): Promise<ClientParsedLiveScore | null> {
+  try {
+    const now = Date.now();
+    const espnGameIdMatch = targetUrl.match(/(?:\/gameId\/|[?&](?:gameId|eventId|event)=)(\d{5,12})/i);
+    const espnGameId = espnGameIdMatch ? espnGameIdMatch[1] : '';
+
+    if (!clientEspnCache.events.length || now - clientEspnCache.time > 4000) {
+      const today = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
+      const [mainData, todayData] = await Promise.all([
+        fetchJsonWithCorsFallback('https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=500', 4000),
+        fetchJsonWithCorsFallback(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard?limit=500&dates=${today}`, 4000),
+      ]);
+      const seen = new Set<string>();
+      const merged: any[] = [];
+      for (const src of [mainData?.events, todayData?.events]) {
+        if (Array.isArray(src)) {
+          for (const ev of src) {
+            if (ev?.id && !seen.has(String(ev.id))) {
+              seen.add(String(ev.id));
+              merged.push(ev);
+            }
+          }
+        }
+      }
+      if (merged.length > 0) {
+        clientEspnCache = { time: now, events: merged };
+      }
+    }
+
+    let matchedEvent: any = espnGameId
+      ? clientEspnCache.events.find((ev) => String(ev.id) === espnGameId) || null
+      : null;
+
+    if (!matchedEvent && espnGameId) {
+      const sumData = await fetchJsonWithCorsFallback(
+        `https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${espnGameId}`,
+        4500
+      );
+      const hdrComp = sumData?.header?.competitions?.[0];
+      if (hdrComp && Array.isArray(hdrComp.competitors) && hdrComp.competitors.length >= 2) {
+        matchedEvent = {
+          id: espnGameId,
+          date: hdrComp.date,
+          competitions: [{ ...hdrComp, venue: sumData?.gameInfo?.venue || hdrComp.venue }],
+          _preloadedSummary: sumData,
+        };
+      }
+    }
+
+    const { team1: extT1, team2: extT2, fromUrl } = extractFootballTeamsFromUrlClient(targetUrl);
+    const t1Raw = fromUrl && extT1 !== 'Team 1' ? extT1 : (isValidClientFootballName(hintTeam1) ? hintTeam1!.trim() : extT1);
+    const t2Raw = fromUrl && extT2 !== 'Team 2' ? extT2 : (isValidClientFootballName(hintTeam2) ? hintTeam2!.trim() : extT2);
+    const n1 = normalizeFootballClientTeam(t1Raw);
+    const n2 = normalizeFootballClientTeam(t2Raw);
+
+    const doesTeamMatch = (compTeam: any, targetNorm: string): boolean => {
+      if (!targetNorm || CLIENT_GENERIC_FB_NORMS.has(targetNorm) || targetNorm.length < 3) return false;
+      const names = [compTeam?.displayName, compTeam?.shortDisplayName, compTeam?.name, compTeam?.location, compTeam?.abbreviation].filter(Boolean);
+      for (const cand of names) {
+        const normCand = normalizeFootballClientTeam(String(cand));
+        if (!normCand || normCand.length < 3 || CLIENT_GENERIC_FB_NORMS.has(normCand)) continue;
+        if (normCand === targetNorm || (normCand.length >= 4 && targetNorm.length >= 4 && (normCand.includes(targetNorm) || targetNorm.includes(normCand)))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!matchedEvent && n1 && n2 && !CLIENT_GENERIC_FB_NORMS.has(n1) && !CLIENT_GENERIC_FB_NORMS.has(n2)) {
+      const hits = clientEspnCache.events.filter((ev) => {
+        const competitors = ev.competitions?.[0]?.competitors || [];
+        if (competitors.length < 2) return false;
+        const c0 = competitors[0]?.team;
+        const c1 = competitors[1]?.team;
+        return (doesTeamMatch(c0, n1) && doesTeamMatch(c1, n2)) || (doesTeamMatch(c0, n2) && doesTeamMatch(c1, n1));
+      });
+      if (hits.length > 0) {
+        matchedEvent = hits.find((ev) => String((ev.competitions?.[0]?.status || ev?.status)?.type?.state || '').toLowerCase() === 'in') || hits[0];
+      }
+    }
+
+    if (!matchedEvent) return null;
+
+    const parseScore = (compObj: any): number => {
+      const raw = compObj?.score;
+      if (typeof raw === 'number') return Math.round(raw);
+      if (typeof raw === 'string') return parseInt(raw, 10) || 0;
+      if (raw && typeof raw === 'object') return parseInt(String(raw.displayValue ?? raw.value ?? 0), 10) || 0;
+      return 0;
+    };
+
+    const comp = matchedEvent.competitions?.[0];
+    const competitors = comp?.competitors || [];
+    const homeComp = competitors.find((c: any) => c.homeAway === 'home') || competitors[0];
+    const awayComp = competitors.find((c: any) => c.homeAway === 'away') || competitors[1];
+    const fTeam1 = homeComp?.team?.displayName || homeComp?.team?.name || t1Raw || 'Home';
+    const fTeam2 = awayComp?.team?.displayName || awayComp?.team?.name || t2Raw || 'Away';
+    let fScore1 = parseScore(homeComp);
+    let fScore2 = parseScore(awayComp);
+
+    const statusObj = comp?.status || matchedEvent?.status;
+    const state = String(statusObj?.type?.state || 'in').toLowerCase();
+    const shortDetail = String(statusObj?.type?.shortDetail || statusObj?.displayClock || '');
+    const statusName = String(statusObj?.type?.name || '').toUpperCase();
+    const periodNum = Number(statusObj?.period || 1);
+    const isUpcoming = state === 'pre';
+    const isFinished = state === 'post' || Boolean(statusObj?.type?.completed) || statusName.includes('FINAL') || statusName.includes('FULL_TIME');
+    let fMinute = 'Live';
+    let fPeriod = '2H';
+    if (isUpcoming) {
+      fMinute = 'Upcoming';
+      fPeriod = 'Not started';
+    } else if (isFinished) {
+      fMinute = 'FT';
+      fPeriod = 'FT';
+    } else if (statusName.includes('HALFTIME') || shortDetail.toUpperCase() === 'HT') {
+      fMinute = 'HT';
+      fPeriod = 'HT';
+    } else {
+      fMinute = statusObj?.displayClock || shortDetail || (periodNum === 1 ? '1H' : '2H');
+      fPeriod = periodNum === 1 ? '1H' : periodNum === 2 ? '2H' : 'ET';
+    }
+
+    let matchStartTime: string | undefined;
+    let matchStartTimeIso: string | undefined;
+    if (matchedEvent.date) {
+      const d = new Date(matchedEvent.date);
+      if (!isNaN(d.getTime())) {
+        matchStartTimeIso = d.toISOString();
+        matchStartTime =
+          d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) +
+          ', ' +
+          d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      }
+    }
+
+    const homeTeamId = homeComp?.team?.id || homeComp?.id;
+    const details = Array.isArray(comp?.details) ? comp.details : [];
+    const formatMin = (m?: string) => (m ? String(m).trim().replace(/['’]\s*\+\s*(\d+)\s*['’]?/, "+$1'") : "45'");
+    let footballGoals = details
+      .filter((d: any) => Boolean(d.scoringPlay))
+      .map((d: any, idx: number) => ({
+        id: `espn-goal-${idx}`,
+        minute: formatMin(d.clock?.displayValue),
+        player: d.athletesInvolved?.[0]?.displayName || d.athletesInvolved?.[0]?.shortName || 'Goal',
+        team: (String(d.team?.id) === String(homeTeamId) ? 'team1' : 'team2') as 'team1' | 'team2',
+        isPenalty: Boolean(d.penaltyKick),
+        isOwnGoal: Boolean(d.ownGoal),
+      }));
+
+    if (!isUpcoming && footballGoals.length === 0 && matchedEvent.id) {
+      const sumData =
+        matchedEvent._preloadedSummary ||
+        (await fetchJsonWithCorsFallback(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${matchedEvent.id}`, 4000));
+      const keyEvents = Array.isArray(sumData?.keyEvents) ? sumData.keyEvents : [];
+      if (keyEvents.length > 0) {
+        footballGoals = keyEvents
+          .filter((k: any) => Boolean(k.scoringPlay))
+          .map((k: any, idx: number) => ({
+            id: `espn-goal-sum-${idx}`,
+            minute: formatMin(k.clock?.displayValue),
+            player: k.participants?.[0]?.athlete?.displayName || k.participants?.[0]?.athlete?.shortName || 'Goal',
+            team: (String(k.team?.id) === String(homeTeamId) ? 'team1' : 'team2') as 'team1' | 'team2',
+            isPenalty: /penalty/i.test(String(k.text || k.type?.text || '')),
+            isOwnGoal: /own\s*goal/i.test(String(k.text || k.type?.text || '')),
+          }));
+      }
+      const headerComp = sumData?.header?.competitions?.[0];
+      if (headerComp && Array.isArray(headerComp.competitors)) {
+        const sumHome = headerComp.competitors.find((c: any) => c.homeAway === 'home') || headerComp.competitors[0];
+        const sumAway = headerComp.competitors.find((c: any) => c.homeAway === 'away') || headerComp.competitors[1];
+        if (sumHome?.score !== undefined) fScore1 = parseScore(sumHome);
+        if (sumAway?.score !== undefined) fScore2 = parseScore(sumAway);
+      }
+    }
+
+    return {
+      success: true,
+      sport: 'football',
+      team1: fTeam1,
+      team2: fTeam2,
+      footballScore1: fScore1,
+      footballScore2: fScore2,
+      footballMinute: fMinute,
+      footballPeriod: fPeriod,
+      isUpcoming,
+      isFinished,
+      matchStartTime,
+      matchStartTimeIso,
+      footballGoals,
+      footballVenue: comp?.venue?.fullName || 'Official Stadium',
+      statusText: isUpcoming
+        ? `Match yet to begin${matchStartTime ? ` • Starts at ${matchStartTime}` : ''}`
+        : isFinished
+          ? `Finished • Full Time (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`
+          : `${fPeriod} • ${fMinute} (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`,
+      lastUpdated: new Date().toLocaleTimeString(),
+      isClientFallback: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Direct 365Scores client resolver (365Scores supports Access-Control-Allow-Origin: *)
+ */
+async function fetchClient365ScoresSoccer(
+  targetUrl: string,
+  hintTeam1?: string,
+  hintTeam2?: string
+): Promise<ClientParsedLiveScore | null> {
+  try {
+    const now = Date.now();
+    if (!client365GamesCache.games.length || now - client365GamesCache.time > 4000) {
+      const [allRes, curRes] = await Promise.all([
+        fetchJsonWithCorsFallback('https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&sports=1', 4200),
+        fetchJsonWithCorsFallback('https://webws.365scores.com/web/games/current/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&sports=1', 3800),
+      ]);
+      const seen = new Set<number>();
+      const combined: any[] = [];
+      for (const list of [curRes?.games, allRes?.games]) {
+        if (Array.isArray(list)) {
+          for (const g of list) {
+            if (g?.id && !seen.has(Number(g.id))) {
+              seen.add(Number(g.id));
+              combined.push(g);
+            }
+          }
+        }
+      }
+      if (combined.length > 0) {
+        client365GamesCache = { time: now, games: combined };
+      }
+    }
+
+    const { team1: extT1, team2: extT2, fromUrl } = extractFootballTeamsFromUrlClient(targetUrl);
+    const t1Raw = fromUrl && extT1 !== 'Team 1' ? extT1 : (isValidClientFootballName(hintTeam1) ? hintTeam1!.trim() : extT1);
+    const t2Raw = fromUrl && extT2 !== 'Team 2' ? extT2 : (isValidClientFootballName(hintTeam2) ? hintTeam2!.trim() : extT2);
+
+    const n1 = normalizeFootballClientTeam(t1Raw);
+    const n2 = normalizeFootballClientTeam(t2Raw);
+
+    const s365GameIdMatch = targetUrl.toLowerCase().includes('365scores')
+      ? targetUrl.match(/(?:\/|-)(\d{6,10})(?:$|\?|#|\/)/) || targetUrl.match(/[?&]gameId=(\d{5,10})/i)
+      : null;
+    const explicitGameId = s365GameIdMatch ? Number(s365GameIdMatch[1]) : 0;
+
+    if (!explicitGameId && (!n1 || CLIENT_GENERIC_FB_NORMS.has(n1)) && (!n2 || CLIENT_GENERIC_FB_NORMS.has(n2))) {
+      return null;
+    }
+
+    const doesCompMatch = (comp: any, targetNorm: string): boolean => {
+      if (!comp || !targetNorm || targetNorm.length < 3 || CLIENT_GENERIC_FB_NORMS.has(targetNorm)) return false;
+      for (const cand of [comp.name, comp.shortName, comp.symbolicName, comp.nameForURL].filter(Boolean)) {
+        const cn = normalizeFootballClientTeam(String(cand));
+        if (!cn || cn.length < 3 || CLIENT_GENERIC_FB_NORMS.has(cn)) continue;
+        if (cn === targetNorm || (cn.length >= 4 && targetNorm.length >= 4 && (cn.includes(targetNorm) || targetNorm.includes(cn)))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const hasBoth = Boolean(n1 && n2 && !CLIENT_GENERIC_FB_NORMS.has(n1) && !CLIENT_GENERIC_FB_NORMS.has(n2));
+    let matchedGame: any = explicitGameId
+      ? client365GamesCache.games.find((g) => Number(g?.id) === explicitGameId) || null
+      : null;
+
+    const searchPool = (gamesList: any[]) => {
+      const bothHits: any[] = [];
+      for (const g of gamesList) {
+        if (!g?.homeCompetitor || !g?.awayCompetitor) continue;
+        if (
+          (doesCompMatch(g.homeCompetitor, n1) && doesCompMatch(g.awayCompetitor, n2)) ||
+          (doesCompMatch(g.homeCompetitor, n2) && doesCompMatch(g.awayCompetitor, n1))
+        ) {
+          bothHits.push(g);
+        }
+      }
+      if (bothHits.length > 0) {
+        return bothHits.find((g) => g.statusGroup === 3) || bothHits[0];
+      }
+      return null;
+    };
+
+    if (!matchedGame && hasBoth) {
+      matchedGame = searchPool(client365GamesCache.games);
+    }
+
+    if (!matchedGame && (n1 || n2)) {
+      const searchTerms = [t1Raw, t2Raw].filter((q) => isValidClientFootballName(q) && q.length >= 3 && !CLIENT_GENERIC_FB_NORMS.has(normalizeFootballClientTeam(q)));
+      for (const term of searchTerms) {
+        if (matchedGame) break;
+        const sData = await fetchJsonWithCorsFallback(
+          `https://webws.365scores.com/web/search/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&query=${encodeURIComponent(term)}`,
+          3800
+        );
+        const soccerComp = (sData?.competitors || []).find((c: any) => c.sportId === 1);
+        if (soccerComp?.id) {
+          const [cCur, cRes, cFix] = await Promise.all([
+            fetchJsonWithCorsFallback(`https://webws.365scores.com/web/games/current/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&competitors=${soccerComp.id}`, 3500),
+            fetchJsonWithCorsFallback(`https://webws.365scores.com/web/games/results/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&competitors=${soccerComp.id}`, 3500),
+            fetchJsonWithCorsFallback(`https://webws.365scores.com/web/games/fixtures/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&competitors=${soccerComp.id}`, 3500),
+          ]);
+          const compGames = [...(cCur?.games || []), ...(cRes?.games || []), ...(cFix?.games || [])];
+          if (hasBoth) {
+            matchedGame = searchPool(compGames);
+          } else if (compGames.length > 0) {
+            matchedGame = compGames.find((g) => g.statusGroup === 3) || compGames[0];
+          }
+        }
+      }
+    }
+
+    if (!matchedGame && explicitGameId) {
+      matchedGame = { id: explicitGameId };
+    }
+    if (!matchedGame) return null;
+
+    let detailedGame = matchedGame;
+    const gameId = Number(matchedGame.id);
+    if (gameId) {
+      const dData = await fetchJsonWithCorsFallback(
+        `https://webws.365scores.com/web/game/?appTypeId=5&langId=1&timezoneName=UTC&userCountryId=1&gameId=${gameId}`,
+        3500
+      );
+      if (dData?.game) detailedGame = dData.game;
+    }
+
+    const homeComp = detailedGame.homeCompetitor || matchedGame.homeCompetitor;
+    const awayComp = detailedGame.awayCompetitor || matchedGame.awayCompetitor;
+    const fTeam1 = homeComp?.name || (isValidClientFootballName(t1Raw) ? t1Raw : 'Home');
+    const fTeam2 = awayComp?.name || (isValidClientFootballName(t2Raw) ? t2Raw : 'Away');
+    const rawS1 = Number(homeComp?.score);
+    const rawS2 = Number(awayComp?.score);
+    const fScore1 = !isNaN(rawS1) && rawS1 >= 0 ? Math.round(rawS1) : 0;
+    const fScore2 = !isNaN(rawS2) && rawS2 >= 0 ? Math.round(rawS2) : 0;
+
+    const statusGroup = Number(detailedGame.statusGroup || matchedGame.statusGroup || 3);
+    const statusTextRaw = String(detailedGame.statusText || matchedGame.statusText || '');
+    const shortStatusRaw = String(detailedGame.shortStatusText || matchedGame.shortStatusText || '');
+    const gameTimeNum = Math.round(Number(detailedGame.gameTime ?? matchedGame.gameTime ?? 0));
+    const gameTimeDisp = String(detailedGame.gameTimeDisplay || matchedGame.gameTimeDisplay || '').trim();
+    const isUpcoming = statusGroup === 2 || /scheduled|not\s*started/i.test(statusTextRaw);
+    const isFinished =
+      statusGroup === 4 ||
+      Boolean(detailedGame.justEnded) ||
+      /^(?:ended|final|ft|full\s*time|after\s*penalties|aet)$/i.test(statusTextRaw.trim()) ||
+      /^(?:ft|ended|aet|pen)$/i.test(shortStatusRaw.trim());
+    const isHalftime = !isUpcoming && !isFinished && (/half\s*time|^ht$/i.test(statusTextRaw.trim()) || /^ht$/i.test(shortStatusRaw.trim()));
+
+    const fMinute = isUpcoming
+      ? 'Upcoming'
+      : isFinished
+        ? 'FT'
+        : isHalftime
+          ? 'HT'
+          : gameTimeDisp
+            ? (gameTimeDisp.endsWith("'") ? gameTimeDisp : `${gameTimeDisp}'`)
+            : gameTimeNum > 0
+              ? `${gameTimeNum}'`
+              : 'Live';
+    const fPeriod = isUpcoming ? 'Not started' : isFinished ? 'FT' : isHalftime ? 'HT' : (gameTimeNum > 45 ? '2H' : '1H');
+
+    let matchStartTime: string | undefined;
+    let matchStartTimeIso: string | undefined;
+    if (detailedGame.startTime) {
+      const d = new Date(detailedGame.startTime);
+      if (!isNaN(d.getTime())) {
+        matchStartTimeIso = d.toISOString();
+        matchStartTime =
+          d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) +
+          ', ' +
+          d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
+      }
+    }
+
+    const memberMap = new Map<number, string>();
+    for (const mem of Array.isArray(detailedGame.members) ? detailedGame.members : []) {
+      if (mem?.id && mem?.name) memberMap.set(Number(mem.id), String(mem.name));
+    }
+    const homeCompId = Number(homeComp?.id);
+    const rawEvents = Array.isArray(detailedGame.events) ? detailedGame.events : [];
+    const footballGoals = rawEvents
+      .filter((ev: any) => ev?.eventType?.id === 1 || /goal/i.test(String(ev?.eventType?.name || '')))
+      .map((ev: any, idx: number) => ({
+        id: `365-goal-${gameId}-${idx}`,
+        minute: ev.addedTime ? `${ev.gameTime}+${ev.addedTime}'` : ev.gameTimeDisplay || `${ev.gameTime || 45}'`,
+        player: memberMap.get(Number(ev.playerId)) || 'Goal',
+        team: (Number(ev.competitorId) === homeCompId ? 'team1' : 'team2') as 'team1' | 'team2',
+        isPenalty: /penalty/i.test(String(ev?.eventType?.subTypeName || '')),
+        isOwnGoal: /own\s*goal/i.test(String(ev?.eventType?.subTypeName || '')),
+      }));
+
+    const footballCards = rawEvents
+      .filter((ev: any) => /card/i.test(String(ev?.eventType?.name || '')))
+      .map((ev: any, idx: number) => ({
+        id: `365-card-${gameId}-${idx}`,
+        minute: ev.addedTime ? `${ev.gameTime}+${ev.addedTime}'` : ev.gameTimeDisplay || `${ev.gameTime || 45}'`,
+        player: memberMap.get(Number(ev.playerId)) || 'Player',
+        team: (Number(ev.competitorId) === homeCompId ? 'team1' : 'team2') as 'team1' | 'team2',
+        type: (/red/i.test(String(ev?.eventType?.name || '')) ? 'red' : 'yellow') as 'yellow' | 'red',
+      }));
+
+    return {
+      success: true,
+      sport: 'football',
+      team1: fTeam1,
+      team2: fTeam2,
+      footballScore1: fScore1,
+      footballScore2: fScore2,
+      footballMinute: fMinute,
+      footballPeriod: fPeriod,
+      isUpcoming,
+      isFinished,
+      matchStartTime,
+      matchStartTimeIso,
+      footballGoals,
+      footballCards,
+      footballVenue: detailedGame.venue?.name || detailedGame.competitionDisplayName || 'Official Stadium',
+      statusText: isUpcoming
+        ? `Match yet to begin${matchStartTime ? ` • Starts at ${matchStartTime}` : ''}`
+        : isFinished
+          ? `Finished • Full Time (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`
+          : `${fPeriod} • ${fMinute} (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`,
+      lastUpdated: new Date().toLocaleTimeString(),
+      isClientFallback: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Direct LiveScore CDN client resolver (via CORS proxy fallback)
+ */
+async function fetchClientLiveScoreSoccer(
+  targetUrl: string,
+  hintTeam1?: string,
+  hintTeam2?: string
+): Promise<ClientParsedLiveScore | null> {
+  try {
+    const now = Date.now();
+    if (!clientLiveScoreCache.stages.length || now - clientLiveScoreCache.time > 6000) {
+      const todayStr = new Date(now).toISOString().slice(0, 10).replace(/-/g, '');
+      const [liveJson, dateJson] = await Promise.all([
+        fetchJsonWithCorsFallback('https://prod-cdn-public-api.livescore.com/v1/api/app/live/soccer/0.00?locale=en', 4500),
+        fetchJsonWithCorsFallback(`https://prod-cdn-public-api.livescore.com/v1/api/app/date/soccer/${todayStr}/0.00?locale=en`, 4500),
+      ]);
+      const stages = [
+        ...(Array.isArray(liveJson?.Stages) ? liveJson.Stages : []),
+        ...(Array.isArray(dateJson?.Stages) ? dateJson.Stages : []),
+      ];
+      if (stages.length > 0) clientLiveScoreCache = { time: now, stages };
+    }
+    if (!clientLiveScoreCache.stages.length) return null;
+
+    const { team1: extT1, team2: extT2, fromUrl } = extractFootballTeamsFromUrlClient(targetUrl);
+    const t1Raw = fromUrl && extT1 !== 'Team 1' ? extT1 : (isValidClientFootballName(hintTeam1) ? hintTeam1!.trim() : extT1);
+    const t2Raw = fromUrl && extT2 !== 'Team 2' ? extT2 : (isValidClientFootballName(hintTeam2) ? hintTeam2!.trim() : extT2);
+    const n1 = normalizeFootballClientTeam(t1Raw);
+    const n2 = normalizeFootballClientTeam(t2Raw);
+    if (!n1 || !n2 || CLIENT_GENERIC_FB_NORMS.has(n1) || CLIENT_GENERIC_FB_NORMS.has(n2)) return null;
+
+    const doesMatch = (teamArr: any[], targetNorm: string): boolean => {
+      for (const cand of [String(teamArr?.[0]?.Nm || ''), String(teamArr?.[0]?.Abr || '')]) {
+        const cn = normalizeFootballClientTeam(cand);
+        if (!cn || cn.length < 3 || CLIENT_GENERIC_FB_NORMS.has(cn)) continue;
+        if (cn === targetNorm || (cn.length >= 4 && targetNorm.length >= 4 && (cn.includes(targetNorm) || targetNorm.includes(cn)))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const hits: any[] = [];
+    for (const st of clientLiveScoreCache.stages) {
+      for (const ev of Array.isArray(st?.Events) ? st.Events : []) {
+        if ((doesMatch(ev.T1, n1) && doesMatch(ev.T2, n2)) || (doesMatch(ev.T1, n2) && doesMatch(ev.T2, n1))) {
+          hits.push(ev);
+        }
+      }
+    }
+    if (!hits.length) return null;
+    const ev = hits.find((e) => Number(e.Epr) === 1 || /\d+['+]|^ht$|^live$/i.test(String(e.Eps || ''))) || hits[0];
+    const eps = String(ev.Eps || '').trim();
+    const epsUpper = eps.toUpperCase();
+    const isUpcoming = epsUpper === 'NS' || epsUpper === 'SCH' || Number(ev.Epr) === 0;
+    const isFinished = !isUpcoming && (/^(?:FT|AET|AP|FIN|ENDED)$/i.test(epsUpper) || Number(ev.Epr) === 2);
+    const isHalftime = !isUpcoming && !isFinished && epsUpper === 'HT';
+
+    const fTeam1 = ev.T1?.[0]?.Nm || t1Raw || 'Home';
+    const fTeam2 = ev.T2?.[0]?.Nm || t2Raw || 'Away';
+    const fScore1 = isUpcoming ? 0 : parseInt(String(ev.Tr1 ?? 0), 10) || 0;
+    const fScore2 = isUpcoming ? 0 : parseInt(String(ev.Tr2 ?? 0), 10) || 0;
+    const fMinute = isUpcoming ? 'Upcoming' : isFinished ? 'FT' : isHalftime ? 'HT' : eps || 'Live';
+    const fPeriod = isUpcoming ? 'Not started' : isFinished ? 'FT' : isHalftime ? 'HT' : ((parseInt(fMinute.replace(/\D/g, ''), 10) || 0) > 45 ? '2H' : '1H');
+
+    return {
+      success: true,
+      sport: 'football',
+      team1: fTeam1,
+      team2: fTeam2,
+      footballScore1: fScore1,
+      footballScore2: fScore2,
+      footballMinute: fMinute,
+      footballPeriod: fPeriod,
+      isUpcoming,
+      isFinished,
+      statusText: isUpcoming
+        ? `Match yet to begin • ${fTeam1} vs ${fTeam2}`
+        : isFinished
+          ? `Finished • Full Time (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`
+          : `${fPeriod} • ${fMinute} (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`,
+      lastUpdated: new Date().toLocaleTimeString(),
+      isClientFallback: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Direct SofaScore fetcher from browser client
  */
 export async function fetchClientSofaScoreEvent(
@@ -868,31 +1625,21 @@ export async function fetchClientSofaScoreEvent(
     let sfEvent: any = null;
 
     if (idMatch && idMatch[1]) {
-      const res = await fetch(`https://api.sofascore.com/api/v1/event/${idMatch[1]}`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (res.ok) {
-        const json = await res.json();
-        sfEvent = json?.event;
-      }
+      const json = await fetchJsonWithCorsFallback(`https://api.sofascore.com/api/v1/event/${idMatch[1]}`, 4200);
+      if (json?.event) sfEvent = json.event;
     }
 
-    if (!sfEvent && hintTeam1 && hintTeam2) {
+    if (!sfEvent && isValidClientFootballName(hintTeam1) && isValidClientFootballName(hintTeam2)) {
       const q = encodeURIComponent(`${hintTeam1} ${hintTeam2}`);
-      const res = await fetch(`https://api.sofascore.com/api/v1/search/all?q=${q}`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (res.ok) {
-        const json = await res.json();
-        const results = Array.isArray(json?.results) ? json.results : [];
-        const evHit = results.find((item: any) => item?.type === 'event' && item?.entity);
-        if (evHit?.entity) sfEvent = evHit.entity;
-      }
+      const json = await fetchJsonWithCorsFallback(`https://api.sofascore.com/api/v1/search/all?q=${q}`, 4200);
+      const results = Array.isArray(json?.results) ? json.results : [];
+      const evHit = results.find((item: any) => item?.type === 'event' && item?.entity);
+      if (evHit?.entity) sfEvent = evHit.entity;
     }
 
     if (sfEvent) {
-      const fTeam1 = sfEvent.homeTeam?.name || sfEvent.homeTeam?.shortName || hintTeam1 || 'Team 1';
-      const fTeam2 = sfEvent.awayTeam?.name || sfEvent.awayTeam?.shortName || hintTeam2 || 'Team 2';
+      const fTeam1 = sfEvent.homeTeam?.name || sfEvent.homeTeam?.shortName || hintTeam1 || 'Home';
+      const fTeam2 = sfEvent.awayTeam?.name || sfEvent.awayTeam?.shortName || hintTeam2 || 'Away';
       const fScore1 = sfEvent.homeScore?.current ?? sfEvent.homeScore?.display ?? 0;
       const fScore2 = sfEvent.awayScore?.current ?? sfEvent.awayScore?.display ?? 0;
       const statusType = String(sfEvent.status?.type || '').toLowerCase();
@@ -940,6 +1687,71 @@ export async function fetchClientSofaScoreEvent(
 }
 
 /**
+ * Full Football client resolver for static deployments (ESPN + 365Scores + LiveScore + Sofascore + CORS HTML title)
+ */
+export async function fetchClientFootballLive(
+  targetUrl: string,
+  hintTeam1?: string,
+  hintTeam2?: string
+): Promise<ClientParsedLiveScore | null> {
+  const { team1: urlT1, team2: urlT2, fromUrl } = extractFootballTeamsFromUrlClient(targetUrl);
+  const effT1 = fromUrl && urlT1 !== 'Team 1' ? urlT1 : (isValidClientFootballName(hintTeam1) ? hintTeam1!.trim() : urlT1);
+  const effT2 = fromUrl && urlT2 !== 'Team 2' ? urlT2 : (isValidClientFootballName(hintTeam2) ? hintTeam2!.trim() : urlT2);
+
+  // Query live feeds in parallel, preferring authoritative live/status match
+  const [sfRes, espnRes, s365Res, lsRes] = await Promise.all([
+    fetchClientSofaScoreEvent(targetUrl, effT1, effT2).catch(() => null),
+    fetchClientEspnSoccer(targetUrl, effT1, effT2).catch(() => null),
+    fetchClient365ScoresSoccer(targetUrl, effT1, effT2).catch(() => null),
+    fetchClientLiveScoreSoccer(targetUrl, effT1, effT2).catch(() => null),
+  ]);
+
+  const candidates = [sfRes, espnRes, s365Res, lsRes].filter(Boolean) as ClientParsedLiveScore[];
+  if (candidates.length > 0) {
+    const liveHit = candidates.find((c) => !c.isUpcoming && !c.isFinished);
+    return liveHit || candidates[0];
+  }
+
+  // CORS HTML fallback for extracting clean teams and score from <title> / og:title
+  if (/^https?:\/\//i.test(targetUrl)) {
+    const html = await fetchWithCorsProxy(targetUrl, 6000);
+    if (html) {
+      const ogTitleMatch = html.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
+      const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
+      const rawTitle = (ogTitleMatch?.[1] || titleMatch?.[1] || '').trim();
+      const scoreMatch = rawTitle.match(/(\d+)\s*[-–:]\s*(\d+)/);
+      const vsMatch = rawTitle
+        .replace(/live\s*score.*$/i, '')
+        .replace(/\|.*$/, '')
+        .match(/([A-Za-z0-9\s.'-]{2,32}?)\s+(?:vs?\.?|\d+\s*[-–:]\s*\d+)\s+([A-Za-z0-9\s.'-]{2,32})/i);
+      const htmlT1 = vsMatch?.[1]?.trim() || effT1;
+      const htmlT2 = vsMatch?.[2]?.trim() || effT2;
+      if (scoreMatch || (isValidClientFootballName(htmlT1) && isValidClientFootballName(htmlT2))) {
+        const s1 = scoreMatch ? parseInt(scoreMatch[1], 10) : 0;
+        const s2 = scoreMatch ? parseInt(scoreMatch[2], 10) : 0;
+        return {
+          success: true,
+          sport: 'football',
+          team1: htmlT1,
+          team2: htmlT2,
+          footballScore1: s1,
+          footballScore2: s2,
+          footballMinute: scoreMatch ? 'Live' : "0'",
+          footballPeriod: scoreMatch ? 'Live' : '1H',
+          noLiveFeedMatch: !scoreMatch,
+          isFallback: !scoreMatch,
+          statusText: `${htmlT1} ${s1} - ${s2} ${htmlT2}`,
+          lastUpdated: new Date().toLocaleTimeString(),
+          isClientFallback: true,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
  * Universal client fallback resolver for live matches when Express server is unreachable
  */
 export async function fetchLiveMatchDirectClient(
@@ -948,14 +1760,35 @@ export async function fetchLiveMatchDirectClient(
   hintTeam2?: string,
   sport: 'cricket' | 'football' = 'cricket'
 ): Promise<ClientParsedLiveScore | null> {
-  const isFb = sport === 'football' || targetUrl.toLowerCase().includes('sofascore') || targetUrl.toLowerCase().includes('football');
+  const lower = targetUrl.toLowerCase();
+  const isCricketUrl =
+    lower.includes('crex.') ||
+    lower.includes('cricbuzz.') ||
+    lower.includes('espncricinfo.') ||
+    lower.includes('cricinfo.') ||
+    lower.includes('/cricket/');
+
+  const isFb =
+    sport === 'football' ||
+    (!isCricketUrl &&
+      (lower.includes('sofascore') ||
+        lower.includes('football') ||
+        lower.includes('soccer') ||
+        lower.includes('fotmob') ||
+        lower.includes('flashscore') ||
+        lower.includes('livescore') ||
+        lower.includes('365scores') ||
+        lower.includes('aiscore') ||
+        lower.includes('soccerway') ||
+        lower.includes('futbol24')));
 
   if (isFb) {
-    const fbRes = await fetchClientSofaScoreEvent(targetUrl, hintTeam1, hintTeam2);
+    const fbRes = await fetchClientFootballLive(targetUrl, hintTeam1, hintTeam2);
     if (fbRes) return fbRes;
+    return null;
   }
 
-  const isCrex = targetUrl.toLowerCase().includes('crex.com');
+  const isCrex = lower.includes('crex.com');
   const crexScorecardUrl = isCrex && /\/live(?:[/?#]|$)/i.test(targetUrl)
     ? targetUrl.replace(/\/live([/?#]|$)/i, '/scorecard$1')
     : undefined;
@@ -967,29 +1800,8 @@ export async function fetchLiveMatchDirectClient(
 
   if (html || scHtml) {
     const primaryHtml = html || scHtml || '';
-    if (isFb) {
-      const titleMatch = primaryHtml.match(/<title>([^<]+)<\/title>/i);
-      const title = titleMatch ? titleMatch[1] : '';
-      const scoreMatch = title.match(/(\d+)\s*[-–]\s*(\d+)/);
-      if (scoreMatch) {
-        return {
-          success: true,
-          sport: 'football',
-          team1: hintTeam1 || 'Team 1',
-          team2: hintTeam2 || 'Team 2',
-          footballScore1: parseInt(scoreMatch[1], 10),
-          footballScore2: parseInt(scoreMatch[2], 10),
-          footballMinute: 'Live',
-          footballPeriod: 'Live',
-          statusText: `${hintTeam1 || 'Team 1'} ${scoreMatch[1]} - ${scoreMatch[2]} ${hintTeam2 || 'Team 2'}`,
-          lastUpdated: new Date().toLocaleTimeString(),
-          isClientFallback: true,
-        };
-      }
-    } else {
-      const crkRes = parseClientCricketHtml(primaryHtml, targetUrl, hintTeam1, hintTeam2, scHtml || undefined);
-      if (crkRes) return crkRes;
-    }
+    const crkRes = parseClientCricketHtml(primaryHtml, targetUrl, hintTeam1, hintTeam2, scHtml || undefined);
+    if (crkRes) return crkRes;
   }
 
   return null;

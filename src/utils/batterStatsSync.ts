@@ -819,3 +819,253 @@ export function reconcileRecentOversWithBallCount(params: {
 
   return { overs: recentOvers, appendedToken: null };
 }
+
+export type CricketDismissalLabel =
+  | 'Caught'
+  | 'Bowled'
+  | 'LBW'
+  | 'Run Out'
+  | 'Stumped'
+  | 'Hit Wicket'
+  | 'Retired Out';
+
+/**
+ * Classifies full scorecard dismissal descriptions (e.g. "c Harsh b Singh", "b Singh", "lbw b Rashid", "run out (Dhoni)", "st Buttler b Rashid"),
+ * short ball codes ('C', 'B', 'LBW', 'RO', 'ST', 'HW', 'RET'), and Bengali dismissal words into a canonical dismissal label.
+ */
+export function classifyCricketDismissalLabel(rawWicketType?: string): CricketDismissalLabel | null {
+  const s = String(rawWicketType || '').trim();
+  if (!s || /^(?:out|not\s*out|yet\s*to\s*bat|wicket|wickets|w)$/i.test(s)) return null;
+  if (/\bstump(?:ed)?\b|^st(?:\+\d+)?(?:\s|$)|স্টাম্প/i.test(s)) return 'Stumped';
+  if (/\bhit[\s_-]*wicket\b|^hw(?:\+\d+)?(?:\s|$)|হিট[\s_-]*উইকেট/i.test(s)) return 'Hit Wicket';
+  if (/\bretired/i.test(s) || /^ret\b|রিটায়ার্ড/i.test(s)) return 'Retired Out';
+  if (/\blbw\b|leg\s*bye\s*wicket|এলবিডব্লিউ/i.test(s)) return 'LBW';
+  if (/\brun[\s_-]*out\b|^ro(?:\+\d+)?(?:\s|$)|^r(?:\+\d+)?(?:\s|$)|রান[\s_-]*আউট/i.test(s)) return 'Run Out';
+  if (/\bcaught\b|\bc\s*&\s*b\b|^c(?:\+\d+)?(?:\s|$)|ক্যাচ|কট/i.test(s)) return 'Caught';
+  if (/\bbowled\b|^b(?:\+\d+)?(?:\s|$)|বোল্ড/i.test(s)) return 'Bowled';
+  return null;
+}
+
+export function mapWicketTypeToShortBallCode(rawWicketType?: string): string {
+  const label = classifyCricketDismissalLabel(rawWicketType);
+  if (label === 'Caught') return 'C';
+  if (label === 'Bowled') return 'B';
+  if (label === 'LBW') return 'LBW';
+  if (label === 'Run Out') return 'RO';
+  if (label === 'Stumped') return 'ST';
+  if (label === 'Hit Wicket') return 'HW';
+  if (label === 'Retired Out') return 'RET';
+  return 'W';
+}
+
+export function isGenericWicketToken(tok?: string): boolean {
+  return /^(?:W|Wkt|Wicket|Wickets|Out)(?:\+\d+)?$/i.test(String(tok || '').trim());
+}
+
+export function enrichRecentOversWithDismissals(params: {
+  recentOvers?: RecentOverEntry[];
+  prevRecentOvers?: RecentOverEntry[];
+  recentBalls?: string[];
+  battingStats?: Array<{ name?: string; isOut?: boolean; wicketType?: string }>;
+  history?: Array<{ isWicket?: boolean; wicketType?: string; runs?: number; runsOnly?: number }>;
+  lastWicketBatter?: string;
+  lastWicketMethod?: string;
+  activeBowlerName?: string;
+  useShortCodes?: boolean;
+}): {
+  recentOvers?: RecentOverEntry[];
+  recentBalls?: string[];
+} {
+  const {
+    recentOvers,
+    prevRecentOvers,
+    recentBalls,
+    battingStats,
+    history,
+    lastWicketBatter,
+    lastWicketMethod,
+    activeBowlerName,
+    useShortCodes = false,
+  } = params;
+
+  const formatLabel = (label: CricketDismissalLabel) =>
+    useShortCodes ? mapWicketTypeToShortBallCode(label) : label;
+
+  const applyMethodToToken = (origTok: string, label: CricketDismissalLabel): string => {
+    const plusM = String(origTok || '').trim().match(/\+(\d+)$/);
+    const base = formatLabel(label);
+    return plusM ? `${base}+${plusM[1]}` : base;
+  };
+
+  // Build lookup of already-resolved specific wicket balls from previous poll by overNumber -> ballIdx
+  const prevByOverNum = new Map<number, string[]>();
+  if (Array.isArray(prevRecentOvers)) {
+    for (const ov of prevRecentOvers) {
+      if (typeof ov?.overNumber === 'number' && ov.overNumber > 0 && Array.isArray(ov.balls)) {
+        prevByOverNum.set(ov.overNumber, ov.balls);
+      }
+    }
+  }
+
+  const outBatters = (Array.isArray(battingStats) ? battingStats : [])
+    .filter((p) => p && p.isOut)
+    .map((p) => ({
+      name: String(p.name || '').trim(),
+      wicketType: String(p.wicketType || '').trim(),
+      method: classifyCricketDismissalLabel(p.wicketType),
+    }))
+    .filter((x): x is { name: string; wicketType: string; method: CricketDismissalLabel } => Boolean(x.method));
+
+  const lwNorm = String(lastWicketBatter || '').trim().toLowerCase();
+  const remainingPool = [...outBatters];
+  let lwEntry: { name: string; wicketType: string; method: CricketDismissalLabel } | undefined;
+  if (lwNorm) {
+    const lwIdx = remainingPool.findIndex(
+      (x) => x.name.toLowerCase() === lwNorm || x.name.toLowerCase().includes(lwNorm) || lwNorm.includes(x.name.toLowerCase())
+    );
+    if (lwIdx !== -1) {
+      lwEntry = remainingPool.splice(lwIdx, 1)[0];
+    }
+  }
+
+  const histWicketLabels: CricketDismissalLabel[] = [];
+  if (Array.isArray(history)) {
+    for (const h of [...history].reverse()) {
+      if (h?.isWicket) {
+        const lbl = classifyCricketDismissalLabel(h.wicketType);
+        if (lbl) histWicketLabels.push(lbl);
+      }
+    }
+  }
+
+  const newestMethod: CricketDismissalLabel | null =
+    classifyCricketDismissalLabel(lastWicketMethod) ||
+    lwEntry?.method ||
+    (histWicketLabels.length > 0 ? histWicketLabels[histWicketLabels.length - 1] : null);
+
+  const bowlerSurname = String(activeBowlerName || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .pop() || '';
+  const matchingBowlerOuts =
+    bowlerSurname.length >= 3
+      ? remainingPool.filter((x) => x.wicketType.toLowerCase().includes(bowlerSurname))
+      : [];
+  const otherOuts =
+    bowlerSurname.length >= 3
+      ? remainingPool.filter((x) => !x.wicketType.toLowerCase().includes(bowlerSurname))
+      : remainingPool;
+  const orderedEarlierPool = [...otherOuts, ...matchingBowlerOuts].map((x) => x.method);
+  const effectiveEarlierPool = orderedEarlierPool.length > 0 ? orderedEarlierPool : histWicketLabels;
+
+  let nextOvers: RecentOverEntry[] | undefined = Array.isArray(recentOvers)
+    ? recentOvers.map((ov) => ({
+        ...ov,
+        balls: [...(ov.balls || [])],
+      }))
+    : undefined;
+
+  if (nextOvers && nextOvers.length > 0) {
+    // 1. Preserve any specific dismissal code already resolved on previous polls for the same over & ball index
+    for (let oi = 0; oi < nextOvers.length; oi++) {
+      const ov = nextOvers[oi];
+      const prevBalls = typeof ov.overNumber === 'number' ? prevByOverNum.get(ov.overNumber) : undefined;
+      if (!prevBalls) continue;
+      for (let bi = 0; bi < ov.balls.length && bi < prevBalls.length; bi++) {
+        if (isGenericWicketToken(ov.balls[bi])) {
+          const prevLabel = classifyCricketDismissalLabel(prevBalls[bi]);
+          if (prevLabel) {
+            ov.balls[bi] = applyMethodToToken(ov.balls[bi], prevLabel);
+          }
+        }
+      }
+    }
+
+    // 2. Enrich any remaining generic 'W' tokens
+    const genericPositions: Array<{ ovIdx: number; ballIdx: number }> = [];
+    for (let oi = 0; oi < nextOvers.length; oi++) {
+      for (let bi = 0; bi < nextOvers[oi].balls.length; bi++) {
+        if (isGenericWicketToken(nextOvers[oi].balls[bi])) {
+          genericPositions.push({ ovIdx: oi, ballIdx: bi });
+        }
+      }
+    }
+
+    if (genericPositions.length > 0) {
+      const assigned: Array<CricketDismissalLabel | null> = new Array(genericPositions.length).fill(null);
+      if (newestMethod) {
+        assigned[genericPositions.length - 1] = newestMethod;
+      }
+      const needEarlier = newestMethod ? genericPositions.length - 1 : genericPositions.length;
+      if (needEarlier > 0 && effectiveEarlierPool.length > 0) {
+        const slice = effectiveEarlierPool.slice(-needEarlier);
+        const startOff = Math.max(0, needEarlier - slice.length);
+        for (let i = 0; i < slice.length; i++) {
+          assigned[startOff + i] = slice[i];
+        }
+      }
+      for (let i = 0; i < genericPositions.length; i++) {
+        const lbl = assigned[i];
+        if (!lbl) continue;
+        const { ovIdx, ballIdx } = genericPositions[i];
+        nextOvers[ovIdx].balls[ballIdx] = applyMethodToToken(nextOvers[ovIdx].balls[ballIdx], lbl);
+      }
+    }
+  }
+
+  let nextRecentBalls = Array.isArray(recentBalls) ? [...recentBalls] : undefined;
+  if (nextOvers && nextOvers.length > 0 && nextRecentBalls) {
+    const flattened = nextOvers.flatMap((o) => o.balls || []);
+    if (flattened.length > 0 && nextRecentBalls.length <= flattened.length) {
+      nextRecentBalls = flattened;
+    } else {
+      const genericIdxList: number[] = [];
+      for (let i = 0; i < nextRecentBalls.length; i++) {
+        if (isGenericWicketToken(nextRecentBalls[i])) genericIdxList.push(i);
+      }
+      if (genericIdxList.length > 0) {
+        if (newestMethod) {
+          const lastIdx = genericIdxList[genericIdxList.length - 1];
+          nextRecentBalls[lastIdx] = applyMethodToToken(nextRecentBalls[lastIdx], newestMethod);
+        }
+        const needEarlier = newestMethod ? genericIdxList.length - 1 : genericIdxList.length;
+        if (needEarlier > 0 && effectiveEarlierPool.length > 0) {
+          const slice = effectiveEarlierPool.slice(-needEarlier);
+          const startOff = Math.max(0, needEarlier - slice.length);
+          for (let i = 0; i < slice.length; i++) {
+            const targetIdx = genericIdxList[startOff + i];
+            nextRecentBalls[targetIdx] = applyMethodToToken(nextRecentBalls[targetIdx], slice[i]);
+          }
+        }
+      }
+    }
+  } else if (nextRecentBalls && nextRecentBalls.length > 0) {
+    const genericIdxList: number[] = [];
+    for (let i = 0; i < nextRecentBalls.length; i++) {
+      if (isGenericWicketToken(nextRecentBalls[i])) genericIdxList.push(i);
+    }
+    if (genericIdxList.length > 0) {
+      if (newestMethod) {
+        const lastIdx = genericIdxList[genericIdxList.length - 1];
+        nextRecentBalls[lastIdx] = applyMethodToToken(nextRecentBalls[lastIdx], newestMethod);
+      }
+      const needEarlier = newestMethod ? genericIdxList.length - 1 : genericIdxList.length;
+      if (needEarlier > 0 && effectiveEarlierPool.length > 0) {
+        const slice = effectiveEarlierPool.slice(-needEarlier);
+        const startOff = Math.max(0, needEarlier - slice.length);
+        for (let i = 0; i < slice.length; i++) {
+          const targetIdx = genericIdxList[startOff + i];
+          nextRecentBalls[targetIdx] = applyMethodToToken(nextRecentBalls[targetIdx], slice[i]);
+        }
+      }
+    }
+  }
+
+  return {
+    recentOvers: nextOvers,
+    recentBalls: nextRecentBalls,
+  };
+}
+

@@ -148,7 +148,7 @@ function cleanTeamStr(raw?: string, fallback = 'Team'): string {
 
 export function isGenericTeamPlaceholder(raw?: string): boolean {
   if (!raw) return true;
-  return /^(?:team\s*[12ab]|টিম\s*[এবি১২12]|t[12]|match\s*\d*)$/i.test(raw.trim());
+  return /^(?:team\s*[12ab]|টিম\s*[এবি১২12]|দল\s*[এবি১২12]|tm[12ab]|t[12]|home|away|match\s*\d*)$/i.test(raw.trim());
 }
 
 /**

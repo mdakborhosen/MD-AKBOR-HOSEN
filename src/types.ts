@@ -619,3 +619,20 @@ export function formatShortMatchTitle(name?: string, team1?: string, team2?: str
   return name || (s1 && s2 ? `${s1} vs ${s2}` : 'Match');
 }
 
+const GENERIC_FOOTBALL_PLACEHOLDER_RE = /^(?:team\s*[12ab]|টিম\s*[এবি১২12]|দল\s*[এবি১২12]|tm[12ab]|t[12]|home|away|match\s*\d*)$/i;
+
+export function getFootballDisplayTeamName(
+  rawName?: string,
+  roleFallback: 'Home' | 'Away' | 'Team 1' | 'Team 2' = 'Team 1'
+): string {
+  if (!rawName || typeof rawName !== 'string') return roleFallback;
+  const cleaned = rawName
+    .replace(/^(?:track|watch|live|stream|summary)\s+/i, '')
+    .trim();
+  if (!cleaned || GENERIC_FOOTBALL_PLACEHOLDER_RE.test(cleaned)) {
+    return roleFallback;
+  }
+  return cleaned;
+}
+
+

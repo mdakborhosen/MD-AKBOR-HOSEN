@@ -147,7 +147,7 @@ import { CricketCelebrationOverlay, CelebrationState, detectCricketCelebration, 
 import { DlsCalculatorModal } from './components/DlsCalculatorModal';
 import { TournamentPointsModal } from './components/TournamentPointsModal';
 import { announceCricketBallEvent, requestMatchNotificationPermission } from './lib/voiceCommentary';
-import { fetchLiveMatchDirectClient } from './lib/clientLiveMatchSync';
+import { fetchLiveMatchDirectClient, fetchClientFootballLive, extractFootballTeamsFromUrlClient } from './lib/clientLiveMatchSync';
 import { CricketAppStateBackup, uploadBackupToGoogleDrive, getDailyBackupFileName, getTodayDateKey } from './lib/googleDrive';
 import { getCachedAccessToken, signInWithGoogle } from './lib/googleCalendar';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -157,7 +157,7 @@ import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Input } from '@/components/ui/input';
-import { BallEvent, MatchState, PlayerStats, BowlerStats, TargetMilestone, ScheduleEvent, TournamentFolder, getShortTeamName, formatShortMatchTitle } from './types';
+import { BallEvent, MatchState, PlayerStats, BowlerStats, TargetMilestone, ScheduleEvent, TournamentFolder, getShortTeamName, getFootballDisplayTeamName, formatShortMatchTitle } from './types';
 import {
   selectFresherBattingStats,
   resolveActiveBatterIndices,
@@ -168,7 +168,10 @@ import {
   applyBallToBowlingStats,
   reconcileRecentOversWithBallCount,
   isRawUnmappedCodeString,
-  mergeBattingStatsListsMonotonic
+  mergeBattingStatsListsMonotonic,
+  classifyCricketDismissalLabel,
+  mapWicketTypeToShortBallCode,
+  enrichRecentOversWithDismissals
 } from './utils/batterStatsSync';
 import { 
   MatchCountdownHero, 
@@ -594,15 +597,7 @@ const normalizeBowlerRecord = (bw: BowlerStats, bpo = 6): BowlerStats => {
 };
 
 const mapWicketTypeToShortCode = (rawWicketType?: string): string => {
-  const wt = String(rawWicketType || '').trim();
-  if (/stump|স্টাম্প/i.test(wt)) return 'ST';
-  if (/hit\s*wicket|hit_wicket|হিট\s*উইকেট/i.test(wt)) return 'HW';
-  if (/retired|রিটায়ার্ড/i.test(wt)) return 'RET';
-  if (/^(?:c|caught(?:\s+wicket)?|ক্যাচ|কট)$/i.test(wt) || /caught|কট|ক্যাচ/i.test(wt)) return 'C';
-  if (/^(?:b|bowled(?:\s+wicket)?|বোল্ড)$/i.test(wt) || /bowled|বোল্ড/i.test(wt)) return 'B';
-  if (/^(?:lbw|leg\s*bye\s*wicket|এলবিডব্লিউ)$/i.test(wt) || /lbw|এলবিডব্লিউ/i.test(wt)) return 'LBW';
-  if (/^(?:ro|r|run\s*out|রান\s*আউট)$/i.test(wt) || /run\s*out|run_out|রান\s*আউট/i.test(wt)) return 'RO';
-  return 'W';
+  return mapWicketTypeToShortBallCode(rawWicketType);
 };
 
 const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, onEditPlayer, onEditTeamScore, onOpenPlayerProfile }: { 
@@ -2751,6 +2746,32 @@ export default function App() {
               firstInningsTotalScore: undefined,
               targetMilestones: []
             };
+            changed = true;
+          }
+
+          // Repair any football match stored with generic placeholder or TM1/TM2 names using URL slug or Home/Away labels
+          const fbUrlStr = String(nextM.liveMatchUrl || '').trim();
+          if (fbUrlStr && (isGenericTeamPlaceholder(nextM.team1) || isGenericTeamPlaceholder(nextM.team2))) {
+            const extracted = extractFootballTeamsFromUrlClient(fbUrlStr);
+            if (extracted.fromUrl && !isGenericTeamPlaceholder(extracted.team1) && !isGenericTeamPlaceholder(extracted.team2)) {
+              nextM.team1 = extracted.team1;
+              nextM.team2 = extracted.team2;
+              nextM.teams = [extracted.team1, extracted.team2];
+              nextM.battingTeam = extracted.team1;
+              nextM.bowlingTeam = extracted.team2;
+              nextM.name = `${extracted.team1} vs ${extracted.team2}`;
+              changed = true;
+            }
+          }
+          const cleanFbT1 = getFootballDisplayTeamName(nextM.team1, 'Home');
+          const cleanFbT2 = getFootballDisplayTeamName(nextM.team2, 'Away');
+          if (/\bTM[12]\b/i.test(String(nextM.name || '')) || /\bTM[12]\b/i.test(String(nextM.team1 || '')) || /\bTM[12]\b/i.test(String(nextM.team2 || ''))) {
+            nextM.team1 = cleanFbT1;
+            nextM.team2 = cleanFbT2;
+            nextM.teams = [cleanFbT1, cleanFbT2];
+            nextM.battingTeam = cleanFbT1;
+            nextM.bowlingTeam = cleanFbT2;
+            nextM.name = `${cleanFbT1} vs ${cleanFbT2}`;
             changed = true;
           }
           return nextM;
@@ -5950,80 +5971,28 @@ export default function App() {
     const finalT1 = !isPlaceholder(extT1) ? extT1 : 'Team 1';
     const finalT2 = !isPlaceholder(extT2) ? extT2 : 'Team 2';
 
-    // If football, attempt direct browser CORS fetch from api.sofascore.com (bypasses Cloud Run proxy rate-limiting completely!)
+    // If football, use multi-provider client football resolver (Sofascore + ESPN + 365Scores + LiveScore + HTML/slug)
     if (reqSport === 'football') {
+      const slugExtracted = extractFootballTeamsFromUrlClient(targetUrl);
+      const hintFb1 = slugExtracted.fromUrl && !isPlaceholder(slugExtracted.team1) ? slugExtracted.team1 : finalT1;
+      const hintFb2 = slugExtracted.fromUrl && !isPlaceholder(slugExtracted.team2) ? slugExtracted.team2 : finalT2;
       try {
-        const idMatch = targetUrl.match(/(?:#id:|\/event\/|[?&]id=|\/)(\d{7,10})\b/i);
-        let sfEvent: any = null;
-        if (idMatch && idMatch[1]) {
-          const r = await fetch(`https://api.sofascore.com/api/v1/event/${idMatch[1]}`);
-          if (r.ok) {
-            const j = await r.json();
-            sfEvent = j?.event;
-          }
-        }
-        if (!sfEvent && finalT1 !== 'Team 1' && finalT2 !== 'Team 2') {
-          const q = encodeURIComponent(`${finalT1} ${finalT2}`);
-          const r = await fetch(`https://api.sofascore.com/api/v1/search/all?q=${q}`);
-          if (r.ok) {
-            const j = await r.json();
-            const results = Array.isArray(j?.results) ? j.results : [];
-            const evHit = results.find((item: any) => item?.type === 'event' && item?.entity);
-            if (evHit?.entity) sfEvent = evHit.entity;
-          }
-        }
-        if (sfEvent) {
-          const fTeam1 = sfEvent.homeTeam?.name || sfEvent.homeTeam?.shortName || finalT1;
-          const fTeam2 = sfEvent.awayTeam?.name || sfEvent.awayTeam?.shortName || finalT2;
-          const fScore1 = sfEvent.homeScore?.current ?? sfEvent.homeScore?.display ?? 0;
-          const fScore2 = sfEvent.awayScore?.current ?? sfEvent.awayScore?.display ?? 0;
-          const statusType = String(sfEvent.status?.type || '').toLowerCase();
-          const isUpcoming = statusType === 'notstarted';
-          const isFinished = statusType === 'finished';
-          let matchStartTime: string | undefined;
-          let matchStartTimeIso: string | undefined;
-          if (sfEvent.startTimestamp) {
-            const d = new Date(sfEvent.startTimestamp * 1000);
-            if (!isNaN(d.getTime())) {
-              matchStartTimeIso = d.toISOString();
-              matchStartTime =
-                d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) +
-                ', ' +
-                d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
-            }
-          }
-          const directData = {
-            success: true,
-            sport: 'football',
-            team1: fTeam1,
-            team2: fTeam2,
-            footballScore1: fScore1,
-            footballScore2: fScore2,
-            footballMinute: isUpcoming ? 'Upcoming' : isFinished ? 'FT' : (sfEvent.status?.description || 'Live'),
-            footballPeriod: isUpcoming ? 'Not started' : isFinished ? 'FT' : '2H',
-            isUpcoming,
-            isFinished,
-            matchStartTime,
-            matchStartTimeIso,
-            statusText: isUpcoming
-              ? `Match yet to begin${matchStartTime ? ` • Starts at ${matchStartTime}` : ''}`
-              : isFinished
-              ? `Finished • Full Time (${fTeam1} ${fScore1} - ${fScore2} ${fTeam2})`
-              : `${fTeam1} ${fScore1} - ${fScore2} ${fTeam2} • ${sfEvent.status?.description || 'Live'}`,
-            lastUpdated: new Date().toLocaleTimeString()
-          };
-          clientLiveCacheRef.current.set(targetUrl, { time: Date.now(), data: directData });
-          return directData;
+        const directFb = await fetchClientFootballLive(targetUrl, hintFb1, hintFb2);
+        if (directFb) {
+          clientLiveCacheRef.current.set(targetUrl, { time: Date.now(), data: directFb });
+          return directFb;
         }
       } catch {}
 
+      const fallbackDispT1 = getFootballDisplayTeamName(hintFb1, 'Home');
+      const fallbackDispT2 = getFootballDisplayTeamName(hintFb2, 'Away');
       return {
         success: true,
         isFallback: true,
         noLiveFeedMatch: true,
         sport: 'football',
-        team1: finalT1,
-        team2: finalT2,
+        team1: fallbackDispT1,
+        team2: fallbackDispT2,
         footballScore1: curMatch.footballScore1 ?? 0,
         footballScore2: curMatch.footballScore2 ?? 0,
         footballMinute: curMatch.footballMinute || (curMatch.isUpcoming ? 'Upcoming' : curMatch.isFinished ? 'FT' : "0'"),
@@ -6032,7 +6001,9 @@ export default function App() {
         isFinished: curMatch.isFinished,
         matchStartTime: curMatch.matchStartTime,
         matchStartTimeIso: curMatch.matchStartTimeIso,
-        statusText: curMatch.liveStatusText || `${finalT1} vs ${finalT2}`,
+        statusText: (curMatch.liveStatusText && !/\bTM[12]\b/i.test(curMatch.liveStatusText))
+          ? curMatch.liveStatusText
+          : `${fallbackDispT1} vs ${fallbackDispT2}`,
         lastUpdated: new Date().toLocaleTimeString()
       };
     }
@@ -6314,19 +6285,19 @@ export default function App() {
         }
 
         if (isManual) {
-          const shortT1 = getShortTeamName(live.team1 || curMatch.team1);
-          const shortT2 = getShortTeamName(live.team2 || curMatch.team2);
+          const dispToastT1 = getFootballDisplayTeamName(live.team1 || curMatch.team1, 'Home');
+          const dispToastT2 = getFootballDisplayTeamName(live.team2 || curMatch.team2, 'Away');
           if (live.noLiveFeedMatch) {
             toast.info(
               lang === 'bn'
-                ? `⚽ লাইভ ফিডে ম্যাচটি পাওয়া যায়নি (${shortT1} vs ${shortT2}) — ম্যানুয়ালি স্কোর কন্ট্রোল ব্যবহার করতে পারেন`
-                : `⚽ Live feed standby (${shortT1} vs ${shortT2}) — you can score manually or keep polling`
+                ? `⚽ লাইভ ফিডে ম্যাচটি পাওয়া যায়নি (${dispToastT1} vs ${dispToastT2}) — ম্যানুয়ালি স্কোর কন্ট্রোল ব্যবহার করতে পারেন`
+                : `⚽ Live feed standby (${dispToastT1} vs ${dispToastT2}) — you can score manually or keep polling`
             );
           } else {
             toast.success(
               lang === 'bn'
-                ? `⚽ ফুটবল সিঙ্ক সম্পন্ন: ${shortT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${shortT2} (${live.footballMinute || 'Live'})`
-                : `⚽ Football Synced: ${shortT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${shortT2} (${live.footballMinute || 'Live'})`
+                ? `⚽ ফুটবল সিঙ্ক সম্পন্ন: ${dispToastT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${dispToastT2} (${live.footballMinute || 'Live'})`
+                : `⚽ Football Synced: ${dispToastT1} ${live.footballScore1 ?? 0} - ${live.footballScore2 ?? 0} ${dispToastT2} (${live.footballMinute || 'Live'})`
             );
           }
         }
@@ -6449,8 +6420,8 @@ export default function App() {
             next.name = `${next.team1 || 'Team 1'} vs ${next.team2 || 'Team 2'}`;
             next.teams = [next.team1 || 'Team 1', next.team2 || 'Team 2'];
           }
-          const finalT1 = next.team1 || 'Team 1';
-          const finalT2 = next.team2 || 'Team 2';
+          const finalT1 = getFootballDisplayTeamName(next.team1, 'Home');
+          const finalT2 = getFootballDisplayTeamName(next.team2, 'Away');
           const fbSwapped = Boolean(
             live.team1 &&
             live.team2 &&
@@ -6483,9 +6454,11 @@ export default function App() {
               }
             : live.footballStats;
 
+          next.team1 = finalT1;
+          next.team2 = finalT2;
           next.name = (linkedSlipEventForTarget && linkedEvT1 && linkedEvT2)
             ? `${linkedEvT1} vs ${linkedEvT2}`
-            : `${getShortTeamName(finalT1)} vs ${getShortTeamName(finalT2)}`;
+            : `${finalT1} vs ${finalT2}`;
           next.teams = [finalT1, finalT2];
           next.battingTeam = finalT1;
           next.bowlingTeam = finalT2;
@@ -7002,15 +6975,41 @@ export default function App() {
           next.liveRecentBalls = sanitizedIncomingBalls;
         }
 
+        // Preserve previously resolved dismissal codes across polls and enrich generic 'W' balls from battingStats / lastWicketMethod
+        const sameInningsOvers =
+          !urlChanged &&
+          !isUpcNow &&
+          prev.isUpcoming === false &&
+          Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam)) &&
+          !(Number(live.score || 0) === 0 && Number(live.totalBalls || 0) === 0 && Number(live.wickets || 0) === 0 && (prev.balls > 0 || prev.score > 0));
+        const enrichedLiveOvers = enrichRecentOversWithDismissals({
+          recentOvers: next.liveRecentOvers,
+          prevRecentOvers: sameInningsOvers ? prev.liveRecentOvers : undefined,
+          recentBalls: next.liveRecentBalls,
+          battingStats: next.battingStats,
+          history: sameInningsOvers ? prev.history : undefined,
+          lastWicketBatter: live.lastWicketBatter,
+          lastWicketMethod: live.lastWicketMethod,
+          activeBowlerName: next.liveBowlerStats?.name || next.liveBowler,
+          useShortCodes: false,
+        });
+        if (enrichedLiveOvers.recentOvers) {
+          next.liveRecentOvers = enrichedLiveOvers.recentOvers;
+        }
+        if (enrichedLiveOvers.recentBalls && enrichedLiveOvers.recentBalls.length > 0) {
+          next.liveRecentBalls = enrichedLiveOvers.recentBalls;
+        }
+
         // Detect latest ball symbol from live feed
         const scoreDelta = (typeof live.score === 'number' && typeof prev.score === 'number') ? (live.score - prev.score) : 0;
         const wicketDelta = (typeof live.wickets === 'number' && typeof prev.wickets === 'number') ? (live.wickets - prev.wickets) : 0;
 
         if (Array.isArray(next.liveRecentOvers) && next.liveRecentOvers.length > 0 && next.balls > 0 && (!isUpcNow || matchHasLocalCrkProgress)) {
+          const derivedWktBall = mapWicketTypeToShortBallCode(live.lastWicketMethod || next.liveBallEvent);
           const derivedBallFromDelta =
             prev.balls + 1 === next.balls &&
             Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam))
-              ? (wicketDelta > 0 ? 'W' : (scoreDelta > 0 ? String(scoreDelta) : '.'))
+              ? (wicketDelta > 0 ? derivedWktBall : (scoreDelta > 0 ? String(scoreDelta) : '.'))
               : undefined;
           const ovReconciled = reconcileRecentOversWithBallCount({
             recentOvers: next.liveRecentOvers,
@@ -7026,6 +7025,16 @@ export default function App() {
         }
 
         let latestBallSymbol: string | null = (live.lastBallSymbol && String(live.lastBallSymbol) !== '[object Object]') ? String(live.lastBallSymbol) : null;
+        if (latestBallSymbol && /^(?:W|Wkt|Wicket|Wickets|Out)$/i.test(latestBallSymbol.trim())) {
+          const lastEnrichedBall = next.liveRecentBalls && next.liveRecentBalls.length > 0
+            ? next.liveRecentBalls[next.liveRecentBalls.length - 1]
+            : null;
+          if (lastEnrichedBall && classifyCricketDismissalLabel(lastEnrichedBall)) {
+            latestBallSymbol = lastEnrichedBall;
+          } else if (live.lastWicketMethod) {
+            latestBallSymbol = live.lastWicketMethod;
+          }
+        }
 
         if (!latestBallSymbol) {
           if (scoreDelta === 6) {
@@ -7033,9 +7042,10 @@ export default function App() {
           } else if (scoreDelta === 4) {
             latestBallSymbol = '4';
           } else if (wicketDelta > 0) {
-            latestBallSymbol = (next.liveBallEvent && /^(?:c|b|lbw|ro|r|st|hw|ret|caught|bowled|run\s*out|stumped|hit\s*wicket)/i.test(next.liveBallEvent.trim()))
+            const wMethodLabel = classifyCricketDismissalLabel(live.lastWicketMethod || next.liveBallEvent);
+            latestBallSymbol = wMethodLabel || ((next.liveBallEvent && /^(?:c|b|lbw|ro|r|st|hw|ret|caught|bowled|run\s*out|stumped|hit\s*wicket)/i.test(next.liveBallEvent.trim()))
               ? next.liveBallEvent.trim()
-              : 'W';
+              : 'W');
           } else if (sanitizedIncomingBalls.length > 0) {
             const firstBall = sanitizedIncomingBalls[0];
             const lastBall = sanitizedIncomingBalls[sanitizedIncomingBalls.length - 1];
@@ -7064,15 +7074,11 @@ export default function App() {
 
           let derivedWicketType: string | undefined = undefined;
           if (isWkt) {
-            const wtHint = `${symTrim} ${next.liveBallEvent || ''}`.toLowerCase();
-            if (/\bcaught\b|^c(?:\+\d+)?\b/i.test(wtHint)) derivedWicketType = 'caught';
-            else if (/\bbowled\b|^b(?:\+\d+)?\b/i.test(wtHint)) derivedWicketType = 'bowled';
-            else if (/\blbw\b/i.test(wtHint)) derivedWicketType = 'lbw';
-            else if (/\brun\s*out\b|^ro(?:\+\d+)?\b|^r(?:\+\d+)?\b/i.test(wtHint)) derivedWicketType = 'run out';
-            else if (/\bstump/i.test(wtHint) || /^st(?:\+\d+)?\b/i.test(wtHint)) derivedWicketType = 'stumped';
-            else if (/\bhit\s*wicket\b|^hw(?:\+\d+)?\b/i.test(wtHint)) derivedWicketType = 'hit wicket';
-            else if (/\bretired\b|^ret\b/i.test(wtHint)) derivedWicketType = 'retired out';
-            else derivedWicketType = 'wicket';
+            const resolvedLbl =
+              classifyCricketDismissalLabel(symTrim) ||
+              classifyCricketDismissalLabel(next.liveBallEvent) ||
+              classifyCricketDismissalLabel(live.lastWicketMethod);
+            derivedWicketType = resolvedLbl ? resolvedLbl.toLowerCase() : 'wicket';
           }
 
           const plusRunM = symTrim.match(/\+(\d+)/);
@@ -10348,8 +10354,11 @@ export default function App() {
     liveMatchUrl = ""
   ) => {
     const cleanUrl = liveMatchUrl ? (unwrapRedirectUrl(liveMatchUrl.trim()) || liveMatchUrl.trim()) : "";
-    const short1 = getShortTeamName(team1);
-    const short2 = getShortTeamName(team2);
+    const slugTeams = cleanUrl ? extractFootballTeamsFromUrlClient(cleanUrl) : { team1: '', team2: '', fromUrl: false };
+    const resolvedT1 = (!isGenericTeamPlaceholder(team1) ? team1 : (slugTeams.fromUrl ? slugTeams.team1 : team1)).trim();
+    const resolvedT2 = (!isGenericTeamPlaceholder(team2) ? team2 : (slugTeams.fromUrl ? slugTeams.team2 : team2)).trim();
+    const disp1 = getFootballDisplayTeamName(resolvedT1, 'Home');
+    const disp2 = getFootballDisplayTeamName(resolvedT2, 'Away');
     const cleanUrlLower = cleanUrl.toLowerCase();
     const isRealBarcaPreset = cleanUrlLower === "sofascore://real-madrid-vs-barcelona" || cleanUrlLower === "demo://football-live";
     const isCroatiaUpcomingPreset = cleanUrlLower === "sofascore://croatia-vs-england";
@@ -10383,16 +10392,16 @@ export default function App() {
 
     const newMatch: MatchState = {
       id: `fb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: `${short1} vs ${short2}`,
+      name: `${disp1} vs ${disp2}`,
       sport: 'football',
       createdAt: nowFb.getTime(),
       matchStartTime: initialStartTime,
       matchStartTimeIso: initialStartTimeIso,
-      team1,
-      team2,
-      teams: [team1, team2],
-      battingTeam: team1,
-      bowlingTeam: team2,
+      team1: disp1,
+      team2: disp2,
+      teams: [disp1, disp2],
+      battingTeam: disp1,
+      bowlingTeam: disp2,
       score: 0,
       wickets: 0,
       balls: 0,
@@ -10406,15 +10415,15 @@ export default function App() {
       footballPeriod: initialPeriod,
       footballGoals: isKnownLivePreset
         ? [
-            { id: `g-1-${Date.now()}`, minute: "22'", player: `${short1} Scorer`, team: "team1" },
-            { id: `g-2-${Date.now()}`, minute: "54'", player: `${short2} Forward`, team: "team2" },
-            { id: `g-3-${Date.now()}`, minute: "71'", player: `${short1} Midfielder`, team: "team1", isPenalty: true }
+            { id: `g-1-${Date.now()}`, minute: "22'", player: `${disp1} Scorer`, team: "team1" },
+            { id: `g-2-${Date.now()}`, minute: "54'", player: `${disp2} Forward`, team: "team2" },
+            { id: `g-3-${Date.now()}`, minute: "71'", player: `${disp1} Midfielder`, team: "team1", isPenalty: true }
           ]
         : [],
       footballCards: isKnownLivePreset
         ? [
-            { id: `c-1-${Date.now()}`, minute: "38'", player: `${short2} Defender`, team: "team2", type: "yellow" },
-            { id: `c-2-${Date.now()}`, minute: "65'", player: `${short1} Midfielder`, team: "team1", type: "yellow" }
+            { id: `c-1-${Date.now()}`, minute: "38'", player: `${disp2} Defender`, team: "team2", type: "yellow" },
+            { id: `c-2-${Date.now()}`, minute: "65'", player: `${disp1} Midfielder`, team: "team1", type: "yellow" }
           ]
         : [],
       footballStats: {
@@ -10433,12 +10442,12 @@ export default function App() {
       liveStatusText: isExplicitUpcomingPreset
         ? `Match yet to begin`
         : isCityLiverpoolPreset
-          ? `Finished • Full Time (${short1} 2 - 2 ${short2})`
+          ? `Finished • Full Time (${disp1} 2 - 2 ${disp2})`
           : isKnownLivePreset
             ? `2nd Half • ${initialMinute}`
             : cleanUrl
               ? `Syncing live score...`
-              : `${short1} 0 - 0 ${short2}`,
+              : `${disp1} 0 - 0 ${disp2}`,
       history: []
     };
 
@@ -10451,10 +10460,10 @@ export default function App() {
     matchRef.current = newMatch;
     setCurrentMatchId(newMatch.id);
     setIsShowingMatches(false);
-    toast.success(lang === 'bn' ? `⚽ নতুন ফুটবল ম্যাচ তৈরি হয়েছে: ${short1} vs ${short2}` : `⚽ New football match created: ${short1} vs ${short2}`);
+    toast.success(lang === 'bn' ? `⚽ নতুন ফুটবল ম্যাচ তৈরি হয়েছে: ${disp1} vs ${disp2}` : `⚽ New football match created: ${disp1} vs ${disp2}`);
     if (cleanUrl) {
-      const passT1 = isGenericTeamPlaceholder(team1) ? "" : team1;
-      const passT2 = isGenericTeamPlaceholder(team2) ? "" : team2;
+      const passT1 = isGenericTeamPlaceholder(resolvedT1) ? "" : resolvedT1;
+      const passT2 = isGenericTeamPlaceholder(resolvedT2) ? "" : resolvedT2;
       fetchLiveMatchData(cleanUrl, true, {
         id: newMatch.id,
         team1: passT1,
@@ -11127,7 +11136,7 @@ export default function App() {
       let ballSymbol = runsToAdd === 0 ? '.' : runsToAdd.toString();
       let ballEventLabel = runsToAdd === 0 ? '.' : runsToAdd.toString();
       if (isWicket) {
-        const wTypeRaw = String(wicketTypeInput || '').trim();
+        const wTypeRaw = String(wicketLabel || wicketTypeInput || '').trim();
         const wCode = mapWicketTypeToShortCode(wTypeRaw);
         ballSymbol = runsToAdd > 0 ? `${wCode}+${runsToAdd}` : wCode;
         ballEventLabel = ballSymbol;
@@ -14289,8 +14298,8 @@ export default function App() {
                         const isCardActive = m.id === currentMatchId;
                         const isUpc = isMatchUpcomingHelper(m);
                         const resolvedLineupInfo = resolveCricketMatchTeamsAndScores(m, isUpc);
-                        const t1 = resolvedLineupInfo.cleanT1;
-                        const t2 = resolvedLineupInfo.cleanT2;
+                        const t1 = m.sport === 'football' ? getFootballDisplayTeamName(resolvedLineupInfo.cleanT1, 'Home') : resolvedLineupInfo.cleanT1;
+                        const t2 = m.sport === 'football' ? getFootballDisplayTeamName(resolvedLineupInfo.cleanT2, 'Away') : resolvedLineupInfo.cleanT2;
                         const isMTeam2Batting = resolvedLineupInfo.isT2Batting;
                         const batting = resolvedLineupInfo.battingTeamName;
                         const otherTeam = resolvedLineupInfo.bowlingTeamName;
@@ -14951,7 +14960,7 @@ export default function App() {
                                   >
                                     {mItem.sport === 'football' ? '⚽' : '🏏'}
                                   </a>
-                                  <span>{mItem.team1} vs {mItem.team2}</span>
+                                  <span>{mItem.sport === 'football' ? `${getFootballDisplayTeamName(mItem.team1, 'Home')} vs ${getFootballDisplayTeamName(mItem.team2, 'Away')}` : `${mItem.team1} vs ${mItem.team2}`}</span>
                                   {!linkedMatchIdsSet.has(mItem.id) && (
                                     mItem.isDefaultMatch || mItem.isSystemLocked ? (
                                       <span
@@ -15034,86 +15043,91 @@ export default function App() {
                     >
                       {match.sport === 'football' ? (
                         <div className="w-full flex flex-col gap-2">
-                          <div className="flex items-center justify-between gap-2 w-full py-1 px-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handlePrevMatch();
-                              }}
-                              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white/10 hover:bg-white/20 active:scale-90 text-white flex items-center justify-center transition-all cursor-pointer border border-white/15 shrink-0 shadow-xs text-xs sm:text-sm"
-                              title={lang === 'bn' ? "পূর্ববর্তী ম্যাচ (⬅️)" : "Previous Match (⬅️)"}
-                            >
-                              <span className="select-none leading-none">⬅️</span>
-                            </button>
+                          {(() => {
+                            const fbHdrT1 = getFootballDisplayTeamName(match.team1, 'Home');
+                            const fbHdrT2 = getFootballDisplayTeamName(match.team2, 'Away');
+                            const fbHdrUpcoming = match.isUpcoming || String(match.footballMinute || '').toLowerCase() === 'upcoming';
+                            const fbHdrFinished = match.isFinished || match.footballPeriod === 'FT' || String(match.footballMinute || '').toUpperCase() === 'FT';
+                            return (
+                              <div className="flex flex-col gap-1.5 w-full py-1 px-1">
+                                <div className="flex items-center justify-between gap-2 w-full">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handlePrevMatch();
+                                      }}
+                                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white/10 hover:bg-white/20 active:scale-90 text-white flex items-center justify-center transition-all cursor-pointer border border-white/15 shrink-0 shadow-xs text-xs sm:text-sm"
+                                      title={lang === 'bn' ? "পূর্ববর্তী ম্যাচ (⬅️)" : "Previous Match (⬅️)"}
+                                    >
+                                      <span className="select-none leading-none">⬅️</span>
+                                    </button>
+                                    <span className="px-2 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/40 text-blue-300 text-[10px] font-black uppercase tracking-wider shrink-0">
+                                      ⚽ {lang === 'bn' ? 'ফুটবল' : 'Football'}
+                                    </span>
+                                    <span className={cn(
+                                      "text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0",
+                                      fbHdrUpcoming
+                                        ? "text-amber-300 bg-amber-500/15 border-amber-500/30"
+                                        : fbHdrFinished
+                                          ? "text-emerald-300 bg-emerald-500/20 border-emerald-500/40"
+                                          : "text-emerald-400 bg-emerald-500/15 border-emerald-500/30"
+                                    )}>
+                                      {fbHdrUpcoming
+                                        ? (lang === 'bn' ? '⏰ এখনো শুরু হয়নি' : '⏰ Upcoming')
+                                        : fbHdrFinished
+                                          ? (lang === 'bn' ? '🏁 সমাপ্ত (FT)' : '🏁 FT • Finished')
+                                          : (match.footballMinute || 'Live')}
+                                    </span>
+                                  </div>
 
-                            <div className="flex items-center gap-2 min-w-0 flex-1 justify-center">
-                              <span className="px-2 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/40 text-blue-300 text-[10px] font-black uppercase tracking-wider shrink-0">
-                                ⚽ {lang === 'bn' ? 'ফুটবল' : 'Football'}
-                              </span>
-                              {match.isUpcoming || String(match.footballMinute || '').toLowerCase() === 'upcoming' ? (
-                                <>
-                                  <span className="font-black text-xs sm:text-sm text-white truncate">
-                                    {match.team1} vs {match.team2}
-                                  </span>
-                                  <span className="text-[10px] font-mono font-bold text-amber-300 bg-amber-500/15 px-2 py-0.5 rounded-full border border-amber-500/30 shrink-0">
-                                    {lang === 'bn' ? '⏰ এখনো শুরু হয়নি' : '⏰ Upcoming'}
-                                  </span>
-                                </>
-                              ) : (
-                                <>
-                                  <span className="font-black text-xs sm:text-sm text-white truncate">
-                                    {match.team1} {match.footballScore1 ?? 0} - {match.footballScore2 ?? 0} {match.team2}
-                                  </span>
-                                  <span className={cn(
-                                    "text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0",
-                                    match.isFinished || match.footballPeriod === 'FT' || String(match.footballMinute || '').toUpperCase() === 'FT'
-                                      ? "text-emerald-300 bg-emerald-500/20 border-emerald-500/40"
-                                      : "text-emerald-400 bg-emerald-500/15 border-emerald-500/30"
-                                  )}>
-                                    {match.isFinished || match.footballPeriod === 'FT' || String(match.footballMinute || '').toUpperCase() === 'FT'
-                                      ? (lang === 'bn' ? '🏁 সমাপ্ত (FT)' : '🏁 FT • Finished')
-                                      : (match.footballMinute || 'Live')}
-                                  </span>
-                                </>
-                              )}
-                            </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setMatchLineupView('lineup');
+                                      }}
+                                      className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all"
+                                    >
+                                      {lang === 'bn' ? '৩-ম্যাচ ভিউ' : '3-Match View'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        deleteMatch(match.id);
+                                      }}
+                                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 active:scale-90 text-rose-400 hover:text-rose-200 flex items-center justify-center transition-all cursor-pointer border border-rose-500/40 shrink-0 shadow-xs"
+                                      title={lang === 'bn' ? "এই ম্যাচটি ডিলিট করুন" : "Delete this match"}
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleNextMatch();
+                                      }}
+                                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white/10 hover:bg-white/20 active:scale-90 text-white flex items-center justify-center transition-all cursor-pointer border border-white/15 shrink-0 shadow-xs text-xs sm:text-sm"
+                                      title={lang === 'bn' ? "পরবর্তী ম্যাচ (➡️)" : "Next Match (➡️)"}
+                                    >
+                                      <span className="select-none leading-none">➡️</span>
+                                    </button>
+                                  </div>
+                                </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setMatchLineupView('lineup');
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-300 text-[10px] font-black uppercase tracking-wider cursor-pointer transition-all"
-                              >
-                                {lang === 'bn' ? '৩-ম্যাচ ভিউ' : '3-Match View'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  deleteMatch(match.id);
-                                }}
-                                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 active:scale-90 text-rose-400 hover:text-rose-200 flex items-center justify-center transition-all cursor-pointer border border-rose-500/40 shrink-0 shadow-xs"
-                                title={lang === 'bn' ? "এই ম্যাচটি ডিলিট করুন" : "Delete this match"}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleNextMatch();
-                                }}
-                                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white/10 hover:bg-white/20 active:scale-90 text-white flex items-center justify-center transition-all cursor-pointer border border-white/15 shrink-0 shadow-xs text-xs sm:text-sm"
-                                title={lang === 'bn' ? "পরবর্তী ম্যাচ (➡️)" : "Next Match (➡️)"}
-                              >
-                                <span className="select-none leading-none">➡️</span>
-                              </button>
-                            </div>
-                          </div>
+                                <div className="flex items-center justify-center px-2.5 py-1 rounded-xl bg-white/[0.04] border border-white/10">
+                                  <span className="font-black text-xs sm:text-sm text-white text-center leading-tight break-words">
+                                    {fbHdrUpcoming
+                                      ? `${fbHdrT1} vs ${fbHdrT2}`
+                                      : `${fbHdrT1} ${match.footballScore1 ?? 0} - ${match.footballScore2 ?? 0} ${fbHdrT2}`}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           <div onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} className="w-full cursor-default">
                             <FootballMatchArena
@@ -15230,8 +15244,12 @@ export default function App() {
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                       {upcomingDisplayableMatches.map((upM) => {
                         const isUpActive = upM.id === currentMatchId;
-                        const ut1 = (upM.team1 || 'Team 1').replace(/^(?:track|watch|live|stream|summary)\s+/i, '').trim();
-                        const ut2 = (upM.team2 || 'Team 2').replace(/^(?:track|watch|live|stream|summary)\s+/i, '').trim();
+                        const ut1 = upM.sport === 'football'
+                          ? getFootballDisplayTeamName(upM.team1, 'Home')
+                          : (upM.team1 || 'Team 1').replace(/^(?:track|watch|live|stream|summary)\s+/i, '').trim();
+                        const ut2 = upM.sport === 'football'
+                          ? getFootballDisplayTeamName(upM.team2, 'Away')
+                          : (upM.team2 || 'Team 2').replace(/^(?:track|watch|live|stream|summary)\s+/i, '').trim();
                         const dtInfo = formatMatchDateTimeDisplay(upM.matchStartTime, upM.matchStartTimeIso, lang, upM.matchDate);
                         return (
                           <div
@@ -15442,8 +15460,8 @@ export default function App() {
                       {finishedDisplayableMatches.map((finM) => {
                         const isFinActive = finM.id === currentMatchId;
                         const resolvedFin = resolveCricketMatchTeamsAndScores(finM, false);
-                        const ft1 = resolvedFin.cleanT1;
-                        const ft2 = resolvedFin.cleanT2;
+                        const ft1 = finM.sport === 'football' ? getFootballDisplayTeamName(finM.team1, 'Home') : resolvedFin.cleanT1;
+                        const ft2 = finM.sport === 'football' ? getFootballDisplayTeamName(finM.team2, 'Away') : resolvedFin.cleanT2;
                         const dtInfo = formatMatchDateTimeDisplay(finM.matchStartTime, finM.matchStartTimeIso, lang, finM.matchDate);
                         const bpo = finM.format === '100' ? 5 : 6;
                         const activeScoreStr = `${finM.score}/${finM.wickets} (${Math.floor((finM.balls || 0) / bpo)}.${(finM.balls || 0) % bpo})`;
@@ -16956,7 +16974,11 @@ export default function App() {
                               <div className="flex flex-col min-w-0 pr-2">
                                 <span className="font-bold text-sm truncate flex items-center gap-1">
                                   <span>{m.sport === 'football' ? '⚽' : '🏏'}</span>
-                                  <span className="truncate">{m.name}</span>
+                                  <span className="truncate">
+                                    {m.sport === 'football'
+                                      ? `${getFootballDisplayTeamName(m.team1, 'Home')} vs ${getFootballDisplayTeamName(m.team2, 'Away')}`
+                                      : m.name}
+                                  </span>
                                 </span>
                                 <span className="text-[10px] text-slate-400 uppercase font-mono font-bold flex items-center gap-1">
                                   {m.sport === 'football' ? (
@@ -16994,7 +17016,11 @@ export default function App() {
                               </div>
                             </div>
                             <div className="text-xs text-slate-500 flex justify-between items-center">
-                              <span className="truncate pr-2">{m.team1} vs {m.team2}</span>
+                              <span className="truncate pr-2">
+                                {m.sport === 'football'
+                                  ? `${getFootballDisplayTeamName(m.team1, 'Home')} vs ${getFootballDisplayTeamName(m.team2, 'Away')}`
+                                  : `${m.team1} vs ${m.team2}`}
+                              </span>
                               {m.sport === 'football' ? (
                                 <span className="font-mono font-black text-blue-600 dark:text-blue-400 shrink-0 text-sm">
                                   {m.footballScore1 ?? 0} - {m.footballScore2 ?? 0}
@@ -22969,7 +22995,7 @@ export default function App() {
                                 team1: presetT1,
                                 team2: presetT2,
                                 teams: [presetT1, presetT2],
-                                name: `${getShortTeamName(presetT1)} vs ${getShortTeamName(presetT2)}`,
+                                name: `${presetT1} vs ${presetT2}`,
                                 liveMatchUrl: item.url,
                                 liveSyncEnabled: true,
                                 isUpcoming: false,
@@ -23497,7 +23523,9 @@ export default function App() {
                       <div className="flex items-center gap-2">
                         <span className={cn("w-2.5 h-2.5 rounded-full", match.liveSyncEnabled ? "bg-emerald-400 animate-ping" : "bg-amber-400")} />
                         <span className="font-sans font-black text-emerald-400 text-xs uppercase tracking-wider">
-                          {getShortTeamName(match.battingTeam || match.team1)} vs {getShortTeamName(match.bowlingTeam || match.team2)}
+                          {match.sport === 'football'
+                            ? `${getFootballDisplayTeamName(match.team1, 'Home')} vs ${getFootballDisplayTeamName(match.team2, 'Away')}`
+                            : `${getShortTeamName(match.battingTeam || match.team1)} vs ${getShortTeamName(match.bowlingTeam || match.team2)}`}
                         </span>
                       </div>
                       <span className="text-[10px] text-slate-400">

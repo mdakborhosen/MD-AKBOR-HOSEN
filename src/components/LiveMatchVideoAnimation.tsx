@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { MatchState, getShortTeamName } from '../types';
+import { MatchState, getShortTeamName, getFootballDisplayTeamName } from '../types';
 import { cn } from '@/lib/utils';
 
 export type CricketSceneKind =
@@ -597,7 +597,7 @@ export const LiveMatchVideoAnimation: React.FC<LiveMatchVideoAnimationProps> = (
   }, [isFootball, activeCricketScene, activeFootballScene]);
 
   const fallbackCallout = isFootball
-    ? `${getShortTeamName(match.team1, 'T1')} ${match.footballScore1 ?? 0} - ${match.footballScore2 ?? 0} ${getShortTeamName(match.team2, 'T2')}`
+    ? `${getFootballDisplayTeamName(match.team1, 'Home')} ${match.footballScore1 ?? 0} - ${match.footballScore2 ?? 0} ${getFootballDisplayTeamName(match.team2, 'Away')}`
     : lang === 'bn'
       ? 'Ball'
       : 'Ball';

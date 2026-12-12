@@ -17,12 +17,33 @@ export function isUnmappedPlayerCode(p?: Partial<PlayerStats> | null): boolean {
   );
 }
 
-export function normalizePlayerNameKey(name?: string): string {
+export function cleanPlayerDisplayName(name?: string): string {
   return String(name || '')
     .replace(/\*+$/, '')
+    .replace(/\s*\((?:C|VC|WK|SUB)\)\s*$/gi, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+    .trim();
+}
+
+export function normalizePlayerNameKey(name?: string): string {
+  return cleanPlayerDisplayName(name).toLowerCase();
+}
+
+export function isGenericDismissalText(wicketType?: string): boolean {
+  const s = String(wicketType || '').trim();
+  if (!s) return true;
+  return /^(?:out|not\s*out|yet\s*to\s*bat|wicket|wickets|w|আউট|উইকেট|অপেক্ষমাণ|নট\s*আউট|ব্যাটিং\s*বাকি)$/i.test(s);
+}
+
+export function hasDetailedDismissalInfo(wicketType?: string): boolean {
+  const s = String(wicketType || '').trim();
+  if (!s || isGenericDismissalText(s)) return false;
+  return (
+    /\bb\s+\S/i.test(s) ||
+    /\bc\s*&\s*b\s+\S/i.test(s) ||
+    /\brun\s*out\s*\(/i.test(s) ||
+    /\b(?:caught|bowler|স্টাম্পিং|বোলার|ক্যাচ:|রান আউট:)/i.test(s) && s.split(/\s+/).length >= 2
+  );
 }
 
 export function getBattingStatsProgress(arr?: PlayerStats[]): {
@@ -82,29 +103,63 @@ export function mergeBattingStatsListsMonotonic(
   if (!Array.isArray(incoming) || incoming.length === 0) {
     return existing;
   }
+  const dedupeIncoming = (list: PlayerStats[]): PlayerStats[] => {
+    const res: PlayerStats[] = [];
+    for (const p of list) {
+      if (!p || isUnmappedPlayerCode(p)) continue;
+      const cleanName = cleanPlayerDisplayName(p.name);
+      const key = normalizePlayerNameKey(cleanName);
+      if (!key) continue;
+      const normalized: PlayerStats = {
+        ...p,
+        name: cleanName,
+        yetToBat: (p.isOut || (p.runs || 0) > 0 || (p.balls || 0) > 0 || p.wicketType === 'not out')
+          ? false
+          : Boolean(p.yetToBat),
+      };
+      const existingIdx = res.findIndex((x) => normalizePlayerNameKey(x.name) === key);
+      if (existingIdx === -1) {
+        res.push(normalized);
+      } else {
+        const cur = res[existingIdx];
+        const mergedOut = Boolean(cur.isOut || normalized.isOut);
+        const curWT = cur.wicketType;
+        const normWT = normalized.wicketType;
+        let resolvedWT = curWT;
+        if (mergedOut) {
+          if (hasDetailedDismissalInfo(normWT)) resolvedWT = normWT;
+          else if (hasDetailedDismissalInfo(curWT)) resolvedWT = curWT;
+          else if (!isGenericDismissalText(normWT)) resolvedWT = normWT;
+          else if (!isGenericDismissalText(curWT)) resolvedWT = curWT;
+          else resolvedWT = normWT || curWT || 'out';
+        }
+        res[existingIdx] = {
+          ...cur,
+          ...normalized,
+          name: cleanName.length >= cur.name.length ? cleanName : cur.name,
+          runs: Math.max(Number(cur.runs) || 0, Number(normalized.runs) || 0),
+          balls: Math.max(Number(cur.balls) || 0, Number(normalized.balls) || 0),
+          fours: Math.max(Number(cur.fours) || 0, Number(normalized.fours) || 0),
+          sixes: Math.max(Number(cur.sixes) || 0, Number(normalized.sixes) || 0),
+          isOut: mergedOut,
+          yetToBat: mergedOut || !cur.yetToBat || !normalized.yetToBat ? false : true,
+          wicketType: resolvedWT,
+        };
+      }
+    }
+    return res;
+  };
+
   if (!Array.isArray(existing) || existing.length === 0) {
-    return incoming.map((p) => ({
-      ...p,
-      name: String(p.name || '').replace(/\*+$/, '').trim(),
-      yetToBat: (p.isOut || (p.runs || 0) > 0 || (p.balls || 0) > 0 || p.wicketType === 'not out')
-        ? false
-        : Boolean(p.yetToBat),
-    }));
+    return dedupeIncoming(incoming);
   }
 
-  const merged: PlayerStats[] = incoming
-    .filter((p) => p && String(p.name || '').trim() && !isUnmappedPlayerCode(p))
-    .map((p) => ({
-      ...p,
-      name: String(p.name || '').replace(/\*+$/, '').trim(),
-      yetToBat: (p.isOut || (p.runs || 0) > 0 || (p.balls || 0) > 0 || p.wicketType === 'not out')
-        ? false
-        : Boolean(p.yetToBat),
-    }));
+  const merged: PlayerStats[] = dedupeIncoming(incoming);
 
   for (const prev of existing) {
     if (!prev || isUnmappedPlayerCode(prev)) continue;
-    const key = normalizePlayerNameKey(prev.name);
+    const prevCleanName = cleanPlayerDisplayName(prev.name);
+    const key = normalizePlayerNameKey(prevCleanName);
     if (!key) continue;
 
     const prevRuns = Math.max(0, Number(prev.runs) || 0);
@@ -132,9 +187,13 @@ export function mergeBattingStatsListsMonotonic(
 
       let resolvedWicketType = cur.wicketType;
       if (mergedOut) {
-        if (cur.wicketType && cur.wicketType !== 'not out' && cur.wicketType !== 'out' && cur.wicketType !== 'yet to bat') {
+        if (hasDetailedDismissalInfo(cur.wicketType)) {
           resolvedWicketType = cur.wicketType;
-        } else if (prev.wicketType && prev.wicketType !== 'not out' && prev.wicketType !== 'out' && prev.wicketType !== 'yet to bat') {
+        } else if (hasDetailedDismissalInfo(prev.wicketType)) {
+          resolvedWicketType = prev.wicketType;
+        } else if (!isGenericDismissalText(cur.wicketType)) {
+          resolvedWicketType = cur.wicketType;
+        } else if (!isGenericDismissalText(prev.wicketType)) {
           resolvedWicketType = prev.wicketType;
         } else {
           resolvedWicketType = cur.wicketType || prev.wicketType || 'out';
@@ -153,9 +212,10 @@ export function mergeBattingStatsListsMonotonic(
         yetToBat: mergedActive ? false : Boolean(cur.yetToBat && prev.yetToBat),
         wicketType: resolvedWicketType,
       };
-    } else if (prevStarted && !isPlaceholderBatterName(prev.name)) {
+    } else if (prevStarted && !isPlaceholderBatterName(prevCleanName)) {
       merged.push({
         ...prev,
+        name: prevCleanName,
         yetToBat: false,
       });
     }
@@ -241,6 +301,25 @@ export interface MergeLiveBatsmenOptions {
   liveWickets?: number;
   lastWicketBatter?: string;
   lastWicketMethod?: string;
+  activeBowlerName?: string;
+}
+
+function chooseBetterOutWicketType(
+  curWicketType?: string,
+  incomingWicketType?: string,
+  fallbackWicketType?: string
+): string {
+  const pickIfBetter = (cand?: string) => (cand && !isGenericDismissalText(cand) ? cand.trim() : '');
+  const curClean = pickIfBetter(curWicketType);
+  const incClean = pickIfBetter(incomingWicketType);
+  const fbClean = pickIfBetter(fallbackWicketType);
+
+  if (hasDetailedDismissalInfo(incClean)) return incClean;
+  if (hasDetailedDismissalInfo(curClean)) return curClean;
+  if (incClean) return incClean;
+  if (curClean) return curClean;
+  if (fbClean) return fbClean;
+  return curWicketType || incomingWicketType || fallbackWicketType || 'out';
 }
 
 export function mergeLiveBatsmenIntoStats(
@@ -252,12 +331,39 @@ export function mergeLiveBatsmenIntoStats(
     return statsArr;
   }
 
-  const out: PlayerStats[] = Array.isArray(statsArr) ? statsArr.map((p) => ({ ...p })) : [];
+  const out: PlayerStats[] = [];
+  if (Array.isArray(statsArr)) {
+    for (const p of statsArr) {
+      if (!p || isUnmappedPlayerCode(p)) continue;
+      const clean = cleanPlayerDisplayName(p.name);
+      const key = normalizePlayerNameKey(clean);
+      if (!key) continue;
+      const idx = out.findIndex((x) => normalizePlayerNameKey(x.name) === key);
+      if (idx === -1) {
+        out.push({ ...p, name: clean });
+      } else {
+        const cur = out[idx];
+        const mergedOut = Boolean(cur.isOut || p.isOut);
+        out[idx] = {
+          ...cur,
+          ...p,
+          name: clean.length >= cur.name.length ? clean : cur.name,
+          runs: Math.max(Number(cur.runs) || 0, Number(p.runs) || 0),
+          balls: Math.max(Number(cur.balls) || 0, Number(p.balls) || 0),
+          fours: Math.max(Number(cur.fours) || 0, Number(p.fours) || 0),
+          sixes: Math.max(Number(cur.sixes) || 0, Number(p.sixes) || 0),
+          isOut: mergedOut,
+          yetToBat: mergedOut || !cur.yetToBat || !p.yetToBat ? false : true,
+          wicketType: mergedOut ? chooseBetterOutWicketType(cur.wicketType, p.wicketType) : cur.wicketType,
+        };
+      }
+    }
+  }
   const notOutLiveKeys = new Set<string>();
 
   for (const lb of liveBatsmen) {
     if (!lb) continue;
-    const cleanName = String(lb.name || '').replace(/\*+$/, '').trim();
+    const cleanName = cleanPlayerDisplayName(lb.name);
     if (
       !cleanName ||
       cleanName === '[object Object]' ||
@@ -290,9 +396,7 @@ export function mergeLiveBatsmenIntoStats(
           sixes: Math.max(Number(cur.sixes) || 0, lbSixes),
           isOut: true,
           yetToBat: false,
-          wicketType: (cur.isOut && cur.wicketType && cur.wicketType !== 'not out')
-            ? cur.wicketType
-            : (lb.wicketType || cur.wicketType || 'out'),
+          wicketType: chooseBetterOutWicketType(cur.wicketType, lb.wicketType),
         };
       } else if (!cur.isOut) {
         out[existingIdx] = {
@@ -320,19 +424,31 @@ export function mergeLiveBatsmenIntoStats(
     }
   }
 
+  const fallbackMethodWithBowler = options?.lastWicketMethod
+    ? buildDismissalString({
+        method: options.lastWicketMethod,
+        bowler: options.activeBowlerName,
+      })
+    : undefined;
+
   // Mark explicit last-wicket batter out if not currently on crease
   const lwKey = normalizePlayerNameKey(options?.lastWicketBatter);
   if (lwKey && !notOutLiveKeys.has(lwKey)) {
     const lwIdx = out.findIndex((p) => normalizePlayerNameKey(p.name) === lwKey);
-    if (lwIdx !== -1 && !out[lwIdx].isOut) {
-      out[lwIdx] = {
-        ...out[lwIdx],
-        isOut: true,
-        yetToBat: false,
-        wicketType: (out[lwIdx].wicketType && out[lwIdx].wicketType !== 'not out')
-          ? out[lwIdx].wicketType
-          : (options?.lastWicketMethod ? options.lastWicketMethod.toLowerCase() : 'out'),
-      };
+    if (lwIdx !== -1) {
+      const curLw = out[lwIdx];
+      if (!curLw.isOut || isGenericDismissalText(curLw.wicketType)) {
+        out[lwIdx] = {
+          ...curLw,
+          isOut: true,
+          yetToBat: false,
+          wicketType: chooseBetterOutWicketType(
+            curLw.wicketType,
+            fallbackMethodWithBowler,
+            options?.lastWicketMethod
+          ),
+        };
+      }
     }
   }
 
@@ -352,9 +468,11 @@ export function mergeLiveBatsmenIntoStats(
             ...p,
             isOut: true,
             yetToBat: false,
-            wicketType: (p.wicketType && p.wicketType !== 'not out')
-              ? p.wicketType
-              : (options?.lastWicketMethod ? options.lastWicketMethod.toLowerCase() : 'out'),
+            wicketType: chooseBetterOutWicketType(
+              p.wicketType,
+              fallbackMethodWithBowler,
+              options?.lastWicketMethod
+            ),
           };
           curOutCount++;
         }
@@ -586,7 +704,7 @@ export function mergeBowlingStatsLists(
 ): BowlerStats[] | undefined {
   const bpo = ballsPerOver || 6;
   const normBw = (bw: BowlerStats): BowlerStats => {
-    const cleanName = String(bw.name || '').replace(/\*+$/, '').trim();
+    const cleanName = cleanPlayerDisplayName(bw.name);
     const totalBalls = getBowlerBallsFromStats(bw, bpo);
     const runsVal = Math.max(0, Number(bw.runs) || 0);
     const wktsVal = Math.max(0, Number(bw.wickets) || 0);
@@ -605,9 +723,7 @@ export function mergeBowlingStatsLists(
     };
   };
 
-  const merged: BowlerStats[] = Array.isArray(existing)
-    ? existing.filter((b) => b && !isBogusShortBowlerName(b.name)).map(normBw)
-    : [];
+  const merged: BowlerStats[] = [];
 
   const upsertBowler = (cand: BowlerStats, preferCandidate = false) => {
     if (!cand || isBogusShortBowlerName(cand.name)) return;
@@ -630,6 +746,12 @@ export function mergeBowlingStatsLists(
       merged[idx] = { ...cur, ...normalized };
     }
   };
+
+  if (Array.isArray(existing)) {
+    for (const bw of existing) {
+      upsertBowler(bw, false);
+    }
+  }
 
   if (Array.isArray(incoming)) {
     for (const bw of incoming) {
@@ -1068,4 +1190,247 @@ export function enrichRecentOversWithDismissals(params: {
     recentBalls: nextRecentBalls,
   };
 }
+
+export interface FormattedCricketDismissal {
+  badge: string;
+  detail: string;
+  isGenericOut: boolean;
+}
+
+export function buildDismissalString(params: {
+  method?: string;
+  bowler?: string;
+  catcher?: string;
+  keeper?: string;
+  fielder?: string;
+}): string {
+  const mRaw = String(params.method || '').trim();
+  const m = mRaw.toLowerCase();
+  const bowler = cleanPlayerDisplayName(params.bowler);
+  const catcher = cleanPlayerDisplayName(params.catcher);
+  const keeper = cleanPlayerDisplayName(params.keeper);
+  const fielder = cleanPlayerDisplayName(params.fielder || params.catcher);
+
+  if (!m) {
+    return bowler ? `b ${bowler}` : 'Out';
+  }
+
+  if (m.includes('c & b') || m.includes('caught & bowled') || m.includes('caught and bowled') || m.includes('কট অ্যান্ড বোল্ড')) {
+    return bowler ? `c & b ${bowler}` : 'c & b';
+  }
+  if (m.includes('stump') || m === 'st' || m.includes('স্টাম্প')) {
+    const k = keeper || '(wk)';
+    return bowler ? `st ${k} b ${bowler}` : (keeper ? `st ${keeper}` : 'stumped');
+  }
+  if (m.includes('run out') || m.includes('runout') || m === 'ro' || m.includes('রান আউট')) {
+    return fielder ? `run out (${fielder})` : 'run out';
+  }
+  if (m.includes('lbw') || m.includes('এলবিডব্লিউ')) {
+    return bowler ? `lbw b ${bowler}` : 'lbw';
+  }
+  if (m.includes('hit wicket') || m === 'hw' || m.includes('হিট উইকেট')) {
+    return bowler ? `hit wicket b ${bowler}` : 'hit wicket';
+  }
+  if (m.includes('caught') || m === 'c' || m.includes('ক্যাচ') || m.includes('কট')) {
+    if (catcher && bowler && normalizePlayerNameKey(catcher) === normalizePlayerNameKey(bowler)) {
+      return `c & b ${bowler}`;
+    }
+    if (catcher && bowler) return `c ${catcher} b ${bowler}`;
+    if (bowler) return `caught b ${bowler}`;
+    if (catcher) return `c ${catcher}`;
+    return 'caught';
+  }
+  if (m.includes('bowled') || m === 'b' || m.includes('বোল্ড')) {
+    return bowler ? `b ${bowler}` : 'bowled';
+  }
+  if (m.includes('retired hurt')) return 'retired hurt';
+  if (m.includes('retired') || m.includes('রিটায়ার্ড')) return 'retired out';
+  if (m.includes('mankad')) return bowler ? `run out (mankad b ${bowler})` : 'run out (mankad)';
+  if (m.includes('obstruct')) return 'obstructing the field';
+  if (m.includes('timed')) return 'timed out';
+  if (m.includes('absent')) return 'absent hurt';
+
+  return bowler ? `${mRaw} b ${bowler}` : mRaw;
+}
+
+export function formatCricketDismissal(
+  rawWicketType?: string,
+  lang: 'en' | 'bn' = 'en'
+): FormattedCricketDismissal {
+  const raw = String(rawWicketType || '').replace(/\s+/g, ' ').trim();
+  if (!raw || isGenericDismissalText(raw)) {
+    return {
+      badge: lang === 'bn' ? 'আউট' : 'Out',
+      detail: '',
+      isGenericOut: true,
+    };
+  }
+
+  // 1. Caught & Bowled: "c & b Bowler", "c&b Bowler", "caught & bowled b Bowler"
+  const cbM = raw.match(/^(?:c\s*&\s*b|caught\s*(?:&|and)\s*bowled(?:\s+b)?)\s*(.*)$/i);
+  if (cbM) {
+    const bw = cleanPlayerDisplayName(cbM[1]);
+    return {
+      badge: lang === 'bn' ? 'কট ও বোল্ড' : 'C & B',
+      detail: bw
+        ? (lang === 'bn' ? `কট অ্যান্ড বোল্ড • বোলার: ${bw}` : `c & b ${bw}`)
+        : (lang === 'bn' ? 'কট অ্যান্ড বোল্ড' : 'c & b'),
+      isGenericOut: false,
+    };
+  }
+
+  // 2. Stumped: "st Keeper b Bowler", "st Keeper", "stumped"
+  const stM = raw.match(/^st(?:umped)?\s*(?:\(([^)]+)\)|(.+?))?\s*(?:\bb\s+(.+))?$/i);
+  if (stM && /^st(?:umped)?\b/i.test(raw)) {
+    let keeper = cleanPlayerDisplayName(stM[1] || stM[2] || '');
+    let bw = cleanPlayerDisplayName(stM[3] || '');
+    if (!bw && keeper && /\bb\s+/i.test(keeper)) {
+      const splitIdx = keeper.search(/\s+b\s+/i);
+      bw = cleanPlayerDisplayName(keeper.slice(splitIdx + 3));
+      keeper = cleanPlayerDisplayName(keeper.slice(0, splitIdx));
+    }
+    if (/^(?:\(wk\)|wk)$/i.test(keeper)) keeper = '';
+    const detailParts: string[] = [];
+    if (lang === 'bn') {
+      if (keeper) detailParts.push(`স্টাম্পিং: ${keeper}`);
+      if (bw) detailParts.push(`বোলার: ${bw}`);
+      return {
+        badge: 'স্টাম্পড',
+        detail: detailParts.length > 0 ? detailParts.join(' • ') : 'স্টাম্পড',
+        isGenericOut: false,
+      };
+    }
+    const enStr = keeper && bw
+      ? `st ${keeper} b ${bw}`
+      : (bw ? `st (wk) b ${bw}` : (keeper ? `st ${keeper}` : 'stumped'));
+    return { badge: 'Stumped', detail: enStr, isGenericOut: false };
+  }
+
+  // 3. Run Out: "run out (Fielder1 / Fielder2)" or "run out"
+  const roM = raw.match(/^run[\s_-]*out(?:\s*\(([^)]+)\)|\s+(.+))?$/i);
+  if (roM) {
+    const fielders = String(roM[1] || roM[2] || '').replace(/\s*\/\s*/g, ' / ').trim();
+    return {
+      badge: lang === 'bn' ? 'রান আউট' : 'Run Out',
+      detail: fielders
+        ? (lang === 'bn' ? `রান আউট: ${fielders}` : `run out (${fielders})`)
+        : (lang === 'bn' ? 'রান আউট' : 'run out'),
+      isGenericOut: false,
+    };
+  }
+
+  // 4. LBW: "lbw b Bowler" or "lbw Bowler" or "lbw"
+  const lbwM = raw.match(/^lbw(?:\s+b\s+(.+)|\s+(.+))?$/i);
+  if (lbwM) {
+    const bw = cleanPlayerDisplayName(lbwM[1] || lbwM[2] || '');
+    return {
+      badge: lang === 'bn' ? 'এলবিডব্লিউ' : 'LBW',
+      detail: bw
+        ? (lang === 'bn' ? `এলবিডব্লিউ • বোলার: ${bw}` : `lbw b ${bw}`)
+        : (lang === 'bn' ? 'এলবিডব্লিউ' : 'lbw'),
+      isGenericOut: false,
+    };
+  }
+
+  // 5. Hit Wicket: "hit wicket b Bowler"
+  const hwM = raw.match(/^hit[\s_-]*wicket(?:\s+b\s+(.+)|\s+(.+))?$/i);
+  if (hwM) {
+    const bw = cleanPlayerDisplayName(hwM[1] || hwM[2] || '');
+    return {
+      badge: lang === 'bn' ? 'হিট উইকেট' : 'Hit Wicket',
+      detail: bw
+        ? (lang === 'bn' ? `হিট উইকেট • বোলার: ${bw}` : `hit wicket b ${bw}`)
+        : (lang === 'bn' ? 'হিট উইকেট' : 'hit wicket'),
+      isGenericOut: false,
+    };
+  }
+
+  // 6. Caught: "c Catcher b Bowler", "caught b Bowler", "c (sub) b Bowler", "Caught"
+  if (/^(?:c\s+|caught\b|ক্যাচ\b)/i.test(raw)) {
+    const cbFull = raw.match(/^(?:c|caught)\s+(.+?)\s+b\s+(.+)$/i);
+    if (cbFull) {
+      const catcher = cleanPlayerDisplayName(cbFull[1]);
+      const bw = cleanPlayerDisplayName(cbFull[2]);
+      if (/^(?:sub|wk|\(wk\))$/i.test(catcher)) {
+        return {
+          badge: lang === 'bn' ? 'ক্যাচ' : 'Caught',
+          detail: lang === 'bn'
+            ? `ক্যাচ (${catcher}) • বোলার: ${bw}`
+            : `c ${catcher} b ${bw}`,
+          isGenericOut: false,
+        };
+      }
+      return {
+        badge: lang === 'bn' ? 'ক্যাচ' : 'Caught',
+        detail: lang === 'bn'
+          ? `ক্যাচ: ${catcher} • বোলার: ${bw}`
+          : `c ${catcher} b ${bw}`,
+        isGenericOut: false,
+      };
+    }
+    const cbBowlerOnly = raw.match(/^(?:c|caught)\s+b\s+(.+)$/i);
+    if (cbBowlerOnly) {
+      const bw = cleanPlayerDisplayName(cbBowlerOnly[1]);
+      return {
+        badge: lang === 'bn' ? 'ক্যাচ' : 'Caught',
+        detail: lang === 'bn' ? `ক্যাচ • বোলার: ${bw}` : `caught b ${bw}`,
+        isGenericOut: false,
+      };
+    }
+    const cCatcherOnly = raw.match(/^(?:c|caught)\s+(.+)$/i);
+    const catcher = cCatcherOnly ? cleanPlayerDisplayName(cCatcherOnly[1]) : '';
+    return {
+      badge: lang === 'bn' ? 'ক্যাচ' : 'Caught',
+      detail: catcher
+        ? (lang === 'bn' ? `ক্যাচ: ${catcher}` : `c ${catcher}`)
+        : (lang === 'bn' ? 'ক্যাচ' : 'Caught'),
+      isGenericOut: false,
+    };
+  }
+
+  // 7. Bowled: "b Bowler" or "bowled Bowler" or "bowled"
+  const bwM = raw.match(/^(?:b|bowled)(?:\s+(.+))?$/i);
+  if (bwM) {
+    const bw = cleanPlayerDisplayName(bwM[1] || '');
+    return {
+      badge: lang === 'bn' ? 'বোল্ড' : 'Bowled',
+      detail: bw
+        ? (lang === 'bn' ? `বোল্ড • বোলার: ${bw}` : `b ${bw}`)
+        : (lang === 'bn' ? 'বোল্ড' : 'Bowled'),
+      isGenericOut: false,
+    };
+  }
+
+  // 8. Retired / Obstructing / Timed Out
+  if (/retired\s*hurt/i.test(raw)) {
+    return { badge: lang === 'bn' ? 'রিটায়ার্ড হার্ট' : 'Ret. Hurt', detail: raw, isGenericOut: false };
+  }
+  if (/retired/i.test(raw)) {
+    return { badge: lang === 'bn' ? 'রিটায়ার্ড' : 'Retired', detail: raw, isGenericOut: false };
+  }
+  if (/obstruct/i.test(raw)) {
+    return { badge: lang === 'bn' ? 'বাধা প্রদান' : 'Obstructing', detail: raw, isGenericOut: false };
+  }
+  if (/timed\s*out/i.test(raw)) {
+    return { badge: lang === 'bn' ? 'টাইমড আউট' : 'Timed Out', detail: raw, isGenericOut: false };
+  }
+
+  // Fallback for pre-localized strings (like "ক্যাচ: X • বোলার: Y") or custom dismissal strings
+  const fallbackLabel = classifyCricketDismissalLabel(raw);
+  const badgeMap: Record<CricketDismissalLabel, { en: string; bn: string }> = {
+    Caught: { en: 'Caught', bn: 'ক্যাচ' },
+    Bowled: { en: 'Bowled', bn: 'বোল্ড' },
+    LBW: { en: 'LBW', bn: 'এলবিডব্লিউ' },
+    'Run Out': { en: 'Run Out', bn: 'রান আউট' },
+    Stumped: { en: 'Stumped', bn: 'স্টাম্পড' },
+    'Hit Wicket': { en: 'Hit Wicket', bn: 'হিট উইকেট' },
+    'Retired Out': { en: 'Retired', bn: 'রিটায়ার্ড' },
+  };
+  return {
+    badge: fallbackLabel ? (lang === 'bn' ? badgeMap[fallbackLabel].bn : badgeMap[fallbackLabel].en) : raw,
+    detail: raw,
+    isGenericOut: false,
+  };
+}
+
 

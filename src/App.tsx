@@ -171,7 +171,11 @@ import {
   mergeBattingStatsListsMonotonic,
   classifyCricketDismissalLabel,
   mapWicketTypeToShortBallCode,
-  enrichRecentOversWithDismissals
+  enrichRecentOversWithDismissals,
+  formatCricketDismissal,
+  buildDismissalString,
+  cleanPlayerDisplayName,
+  isGenericDismissalText
 } from './utils/batterStatsSync';
 import { 
   MatchCountdownHero, 
@@ -627,16 +631,34 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
     Boolean(p.yetToBat && p.runs === 0 && p.balls === 0 && isRawUnmappedCodeString(p.name));
 
   const getTeamScorecardRows = (teamSlot: 'team1' | 'team2'): PlayerStats[] => {
-    const dedicated = (teamSlot === 'team1' ? match.team1BattingStats : match.team2BattingStats)?.filter(p => !isUnmappedShortCode(p));
-    const pList = (teamSlot === 'team1' ? (match.playerList1 || []) : (match.playerList2 || [])).filter(
-      n => n && !isRawUnmappedCodeString(n)
-    );
+    const dedupeList = (rows: PlayerStats[]): PlayerStats[] => {
+      const seen = new Set<string>();
+      const res: PlayerStats[] = [];
+      for (const r of rows) {
+        if (!r || isUnmappedShortCode(r)) continue;
+        const cleanName = cleanPlayerDisplayName(r.name);
+        const key = normalizePlayerNameKey(cleanName);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        res.push({ ...r, name: cleanName });
+      }
+      return res;
+    };
+
+    const dedicated = dedupeList((teamSlot === 'team1' ? match.team1BattingStats : match.team2BattingStats) || []);
+    const pList = (teamSlot === 'team1' ? (match.playerList1 || []) : (match.playerList2 || []))
+      .map(n => cleanPlayerDisplayName(n))
+      .filter(n => n && !isRawUnmappedCodeString(n));
     const isThisTeamBatting = (teamSlot === 'team1' && !isT2BattingNow) || (teamSlot === 'team2' && isT2BattingNow);
 
-    if (Array.isArray(dedicated) && dedicated.length > 0) {
+    if (dedicated.length > 0) {
       if (pList.length > dedicated.length) {
+        const usedKeys = new Set(dedicated.map(d => normalizePlayerNameKey(d.name)));
         const extra = pList
-          .filter(n => n && !dedicated.some(d => d.name.toLowerCase() === n.toLowerCase()))
+          .filter(n => {
+            const k = normalizePlayerNameKey(n);
+            return Boolean(k && !usedKeys.has(k) && usedKeys.add(k));
+          })
           .map(name => ({ name, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: true, wicketType: 'yet to bat' }));
         return [...dedicated, ...extra];
       }
@@ -644,11 +666,11 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
     }
 
     if (isThisTeamBatting && Array.isArray(match.battingStats) && match.battingStats.length > 0) {
-      const cleaned = match.battingStats.filter(p => !isUnmappedShortCode(p));
+      const cleaned = dedupeList(match.battingStats);
       if (cleaned.length > 0) return cleaned;
     }
 
-    return pList.map(name => ({
+    return dedupeList(pList.map(name => ({
       name,
       runs: 0,
       balls: 0,
@@ -657,7 +679,7 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
       isOut: false,
       yetToBat: true,
       wicketType: 'yet to bat'
-    }));
+    })));
   };
 
   const activeBattingStats = getTeamScorecardRows(isT2BattingNow ? 'team2' : 'team1');
@@ -819,6 +841,7 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
                         const isB1 = isViewingActiveBattingTeam && idx === active1Idx && !p.isOut && !p.yetToBat;
                         const isB2 = isViewingActiveBattingTeam && idx === active2Idx && !p.isOut && !p.yetToBat;
                         const isYetToBat = Boolean(p.yetToBat) || (!p.isOut && p.balls === 0 && p.runs === 0 && !isB1 && !isB2 && p.wicketType !== 'not out');
+                        const dismInfo = p.isOut ? formatCricketDismissal(p.wicketType, lang === 'bn' ? 'bn' : 'en') : null;
                         return (
                           <tr 
                             key={`${selectedTeamTab}-${idx}-${p.name}`} 
@@ -837,7 +860,7 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
                             <td className="px-4 py-3 font-black text-slate-700 dark:text-slate-200">
                               <div className="flex flex-col">
                                 <div className="flex items-center gap-2">
-                                  <span>{String(p.name || '').replace(/\*+$/, '').trim()}</span>
+                                  <span>{cleanPlayerDisplayName(p.name)}</span>
                                   {onOpenPlayerProfile && (
                                     <button
                                       type="button"
@@ -858,9 +881,9 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
                                   {isB1 && <Badge className="bg-indigo-100 text-indigo-600 dark:bg-indigo-900 font-bold text-[8px] h-4">B1*</Badge>}
                                   {isB2 && <Badge className="bg-emerald-100 text-emerald-600 dark:bg-emerald-900 font-bold text-[8px] h-4">B2</Badge>}
                                 </div>
-                                {p.isOut && p.wicketType && (
-                                  <span className="text-[10px] font-medium text-rose-500 dark:text-rose-400 leading-tight mt-0.5">
-                                    {p.wicketType}
+                                {dismInfo && (
+                                  <span className="text-[11px] font-medium text-rose-500 dark:text-rose-400 leading-snug mt-0.5 whitespace-normal break-words">
+                                    {dismInfo.detail || dismInfo.badge}
                                   </span>
                                 )}
                               </div>
@@ -873,9 +896,9 @@ const Scorecard = ({ match, t, lang, onStrikeIdx, onSwapStrike, onSelectBatter, 
                               {p.balls > 0 ? ((p.runs / p.balls) * 100).toFixed(1) : (isYetToBat ? '-' : "0.0")}
                             </td>
                             <td className="px-4 py-3 text-right">
-                              {p.isOut ? (
-                                <span className="text-[10px] font-black text-red-500 bg-red-50 dark:bg-red-900/20 px-2 py-0.5 rounded-full">
-                                  {p.wicketType || t.wicket}
+                              {dismInfo ? (
+                                <span className="text-[10px] font-black text-red-500 bg-red-50 dark:bg-red-900/20 px-2 py-0.5 rounded-full whitespace-nowrap">
+                                  {dismInfo.badge}
                                 </span>
                               ) : !isYetToBat ? (
                                 <span className="text-[10px] font-black uppercase text-emerald-500 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-0.5 rounded-full">
@@ -1117,29 +1140,70 @@ const detectSportFromUrl = (url: string, fallback: 'cricket' | 'football' = 'cri
 const CRICKET_TEAM_ALIASES: Record<string, string[]> = {
   ind: ['ind', 'india', 'ভারত'],
   'ind-c': ['ind-c', 'indc', 'indch', 'india champions', 'ind champions', 'india c'],
+  'ind-w': ['ind-w', 'indw', 'india women', 'india w'],
   wi: ['wi', 'west indies', 'windies', 'ওয়েস্ট ইন্ডিজ'],
   'wi-c': ['wi-c', 'wic', 'wich', 'west indies champions', 'wi champions'],
+  'wi-w': ['wi-w', 'wiw', 'west indies women', 'west indies w'],
   ban: ['ban', 'bangladesh', 'bd', 'বাংলাদেশ'],
   'ban-c': ['ban-c', 'banc', 'banch', 'bangladesh champions'],
+  'ban-w': ['ban-w', 'banw', 'bangladesh women', 'bangladesh w'],
   pak: ['pak', 'pakistan', 'পাকিস্তান'],
   'pak-c': ['pak-c', 'pakc', 'pakch', 'pakistan champions', 'pak champions'],
+  'pak-w': ['pak-w', 'pakw', 'pakistan women', 'pakistan w'],
   aus: ['aus', 'australia', 'অস্ট্রেলিয়া'],
   'aus-c': ['aus-c', 'ausc', 'ausch', 'australia champions', 'aus champions'],
+  'aus-w': ['aus-w', 'ausw', 'australia women', 'australia w'],
   eng: ['eng', 'england', 'ইংল্যান্ড'],
   'eng-c': ['eng-c', 'engc', 'engch', 'england champions', 'eng champions', 'england c'],
+  'eng-w': ['eng-w', 'engw', 'england women', 'england w'],
   sa: ['sa', 'rsa', 'south africa', 'দক্ষিণ আফ্রিকা'],
   'sa-c': ['sa-c', 'sac', 'sach', 'south africa champions', 'sa champions'],
   'sa-e': ['sa-e', 'sae', 'south africa emerging', 'sa emerging', 'south africa e'],
+  'sa-w': ['sa-w', 'saw', 'south africa women', 'south africa w'],
   wp: ['wp', 'western province', 'w province'],
   vac: ['vac', 'vancouver anchors', 'vancouver'],
   bbz: ['bbz', 'brampton blitz', 'brampton'],
   tts: ['tts', 'toronto sixers', 'toronto'],
   mgm: ['mgm', 'mississauga masters', 'mississauga'],
   nz: ['nz', 'new zealand', 'নিউজিল্যান্ড'],
+  'nz-w': ['nz-w', 'nzw', 'new zealand women', 'new zealand w', 'white ferns'],
   sl: ['sl', 'sri lanka', 'শ্রীলঙ্কা'],
+  'sl-w': ['sl-w', 'slw', 'sri lanka women', 'sri lanka w'],
   afg: ['afg', 'afghanistan', 'আফগানিস্তান'],
   zim: ['zim', 'zimbabwe', 'জিম্বাবুয়ে'],
   ire: ['ire', 'ireland', 'আয়ারল্যান্ড'],
+  'ire-w': ['ire-w', 'irew', 'ireland women'],
+  nam: ['nam', 'namibia', 'নামিবিয়া'],
+  can: ['can', 'canada', 'কানাডা'],
+  jsy: ['jsy', 'jersey', 'জার্সি'],
+  nep: ['nep', 'nepal', 'নেপাল'],
+  sco: ['sco', 'scotland', 'স্কটল্যান্ড'],
+  ned: ['ned', 'netherlands', 'holland', 'নেদারল্যান্ডস'],
+  uae: ['uae', 'united arab emirates', 'সংযুক্ত আরব আমিরাত'],
+  usa: ['usa', 'united states', 'যুক্তরাষ্ট্র'],
+  oma: ['oma', 'oman', 'ওমান'],
+  hkg: ['hkg', 'hk', 'hong kong', 'হংকং'],
+  png: ['png', 'papua new guinea'],
+  uga: ['uga', 'uganda', 'উগান্ডা'],
+  ken: ['ken', 'kenya', 'কেনিয়া'],
+  csk: ['csk', 'chennai super kings', 'chennai'],
+  mi: ['mi', 'mumbai indians', 'mumbai'],
+  rcb: ['rcb', 'royal challengers bengaluru', 'royal challengers bangalore', 'bengaluru'],
+  kkr: ['kkr', 'kolkata knight riders', 'kolkata'],
+  srh: ['srh', 'sunrisers hyderabad', 'hyderabad'],
+  dc: ['dc', 'delhi capitals', 'delhi'],
+  rr: ['rr', 'rajasthan royals', 'rajasthan'],
+  pbks: ['pbks', 'punjab kings', 'punjab'],
+  gt: ['gt', 'gujarat titans', 'gujarat'],
+  lsg: ['lsg', 'lucknow super giants', 'lucknow'],
+  'six-w': ['six-w', 'ss-w', 'sydney sixers women', 'sydney sixers w', 'sydney sixers'],
+  'thu-w': ['thu-w', 'st-w', 'sydney thunder women', 'sydney thunder w', 'sydney thunder'],
+  'hea-w': ['hea-w', 'bh-w', 'brisbane heat women', 'brisbane heat w', 'brisbane heat'],
+  'sta-w': ['sta-w', 'ms-w', 'melbourne stars women', 'melbourne stars w', 'melbourne stars'],
+  'ren-w': ['ren-w', 'mr-w', 'melbourne renegades women', 'melbourne renegades w', 'melbourne renegades'],
+  'sco-w': ['sco-w', 'ps-w', 'perth scorchers women', 'perth scorchers w', 'perth scorchers'],
+  'str-w': ['str-w', 'as-w', 'adelaide strikers women', 'adelaide strikers w', 'adelaide strikers'],
+  'hur-w': ['hur-w', 'hh-w', 'hobart hurricanes women', 'hobart hurricanes w', 'hobart hurricanes'],
 };
 
 export const areCricketTeamsSame = (teamA: string, teamB: string): boolean => {
@@ -3486,34 +3550,24 @@ export default function App() {
             const rawStartupBatting = incomingStartupRaw
               ? (isSameStartupInnings ? mergeBattingStatsListsMonotonic(m.battingStats, incomingStartupRaw) : incomingStartupRaw)
               : m.battingStats;
-            const monotonicStartupT1 = (!isUpc && !m.isUpcoming && Array.isArray(startupT1Stats) && startupT1Stats.length > 0)
+            const overlapAcrossTeams = (prevArr?: PlayerStats[], oppositeIncoming?: PlayerStats[]) => {
+              if (!Array.isArray(prevArr) || !Array.isArray(oppositeIncoming) || prevArr.length === 0 || oppositeIncoming.length === 0) return false;
+              const oppKeys = new Set(oppositeIncoming.map(p => normalizePlayerNameKey(p.name)).filter(Boolean));
+              let hits = 0;
+              for (const p of prevArr) {
+                const k = normalizePlayerNameKey(p.name);
+                if (k && oppKeys.has(k)) hits++;
+              }
+              return hits >= 2;
+            };
+            const t1WasSwappedStartup = overlapAcrossTeams(m.team1BattingStats, startupT2Stats);
+            const t2WasSwappedStartup = overlapAcrossTeams(m.team2BattingStats, startupT1Stats);
+            const monotonicStartupT1 = (!isUpc && !m.isUpcoming && !t1WasSwappedStartup && Array.isArray(startupT1Stats) && startupT1Stats.length > 0)
               ? mergeBattingStatsListsMonotonic(m.team1BattingStats, startupT1Stats)
-              : ((Array.isArray(startupT1Stats) && startupT1Stats.length > 0) ? startupT1Stats : m.team1BattingStats);
-            const monotonicStartupT2 = (!isUpc && !m.isUpcoming && Array.isArray(startupT2Stats) && startupT2Stats.length > 0)
+              : ((Array.isArray(startupT1Stats) && startupT1Stats.length > 0) ? startupT1Stats : (t1WasSwappedStartup ? undefined : m.team1BattingStats));
+            const monotonicStartupT2 = (!isUpc && !m.isUpcoming && !t2WasSwappedStartup && Array.isArray(startupT2Stats) && startupT2Stats.length > 0)
               ? mergeBattingStatsListsMonotonic(m.team2BattingStats, startupT2Stats)
-              : ((Array.isArray(startupT2Stats) && startupT2Stats.length > 0) ? startupT2Stats : m.team2BattingStats);
-
-            let resolvedStartupBatting = (Array.isArray(live.batsmen) && live.batsmen.length > 0)
-              ? mergeLiveBatsmenIntoStats(rawStartupBatting, live.batsmen, {
-                  liveWickets: nextWkts,
-                  lastWicketBatter: live.lastWicketBatter,
-                  lastWicketMethod: live.lastWicketMethod,
-                })
-              : rawStartupBatting;
-            let resolvedStartupT1Stats = !isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
-              ? mergeLiveBatsmenIntoStats(monotonicStartupT1, live.batsmen, {
-                  liveWickets: nextWkts,
-                  lastWicketBatter: live.lastWicketBatter,
-                  lastWicketMethod: live.lastWicketMethod,
-                })
-              : monotonicStartupT1;
-            let resolvedStartupT2Stats = isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
-              ? mergeLiveBatsmenIntoStats(monotonicStartupT2, live.batsmen, {
-                  liveWickets: nextWkts,
-                  lastWicketBatter: live.lastWicketBatter,
-                  lastWicketMethod: live.lastWicketMethod,
-                })
-              : monotonicStartupT2;
+              : ((Array.isArray(startupT2Stats) && startupT2Stats.length > 0) ? startupT2Stats : (t2WasSwappedStartup ? undefined : m.team2BattingStats));
 
             const startupLiveBowlerStats = live.liveBowlerStats && typeof live.liveBowlerStats === 'object'
               ? normalizeBowlerRecord(live.liveBowlerStats, startupBpo)
@@ -3521,6 +3575,31 @@ export default function App() {
             const startupLiveBowler = (typeof live.bowler === 'string' && live.bowler.trim() && live.bowler.trim() !== '[object Object]')
               ? live.bowler.trim()
               : (startupLiveBowlerStats?.name || m.liveBowler);
+
+            let resolvedStartupBatting = (Array.isArray(live.batsmen) && live.batsmen.length > 0)
+              ? mergeLiveBatsmenIntoStats(rawStartupBatting, live.batsmen, {
+                  liveWickets: nextWkts,
+                  lastWicketBatter: live.lastWicketBatter,
+                  lastWicketMethod: live.lastWicketMethod,
+                  activeBowlerName: startupLiveBowler,
+                })
+              : rawStartupBatting;
+            let resolvedStartupT1Stats = !isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
+              ? mergeLiveBatsmenIntoStats(monotonicStartupT1, live.batsmen, {
+                  liveWickets: nextWkts,
+                  lastWicketBatter: live.lastWicketBatter,
+                  lastWicketMethod: live.lastWicketMethod,
+                  activeBowlerName: startupLiveBowler,
+                })
+              : monotonicStartupT1;
+            let resolvedStartupT2Stats = isT2Bat && Array.isArray(live.batsmen) && live.batsmen.length > 0
+              ? mergeLiveBatsmenIntoStats(monotonicStartupT2, live.batsmen, {
+                  liveWickets: nextWkts,
+                  lastWicketBatter: live.lastWicketBatter,
+                  lastWicketMethod: live.lastWicketMethod,
+                  activeBowlerName: startupLiveBowler,
+                })
+              : monotonicStartupT2;
             const mergedStartupT1Bowlers = mergeBowlingStatsLists(
               m.team1BowlingStats,
               startupT1Bowlers,
@@ -5239,6 +5318,7 @@ export default function App() {
   const [isEditingTeamScore, setIsEditingTeamScore] = useState(false);
   const [tempEditPlayer, setTempEditPlayer] = useState<{
     name: string; runs: number; balls: number; fours: number; sixes: number; isOut: boolean; wicketType?: string;
+    dismissalMethod?: string; dismissalBowler?: string; dismissalFielder?: string;
   }>({
     name: "", runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false
   });
@@ -6820,24 +6900,36 @@ export default function App() {
             Number(live.totalBalls || 0) === 0 &&
             Number(live.wickets || 0) === 0 &&
             Boolean(prev.battingTeam && !areCricketTeamsSame(prev.battingTeam, next.battingTeam));
+          const statsOverlapOpposite = (prevList?: PlayerStats[], oppIncoming?: PlayerStats[]) => {
+            if (!Array.isArray(prevList) || !Array.isArray(oppIncoming) || prevList.length === 0 || oppIncoming.length === 0) return false;
+            const oppKeys = new Set(oppIncoming.map(p => normalizePlayerNameKey(p.name)).filter(Boolean));
+            let matchesCount = 0;
+            for (const p of prevList) {
+              const k = normalizePlayerNameKey(p.name);
+              if (k && oppKeys.has(k)) matchesCount++;
+            }
+            return matchesCount >= 2;
+          };
+          const prevT1Swapped = statsOverlapOpposite(prev.team1BattingStats, mappedLiveT2Stats);
+          const prevT2Swapped = statsOverlapOpposite(prev.team2BattingStats, mappedLiveT1Stats);
           if (Array.isArray(mappedLiveT1Stats) && mappedLiveT1Stats.length > 0) {
-            next.team1BattingStats = (sameMatchAndNotReset && !(!isLiveBatT2 && isFreshActiveInningsStart))
+            next.team1BattingStats = (sameMatchAndNotReset && !prevT1Swapped && !(!isLiveBatT2 && isFreshActiveInningsStart))
               ? mergeBattingStatsListsMonotonic(prev.team1BattingStats, mappedLiveT1Stats)
               : mappedLiveT1Stats;
           }
           if (Array.isArray(mappedLiveT2Stats) && mappedLiveT2Stats.length > 0) {
-            next.team2BattingStats = (sameMatchAndNotReset && !(isLiveBatT2 && isFreshActiveInningsStart))
+            next.team2BattingStats = (sameMatchAndNotReset && !prevT2Swapped && !(isLiveBatT2 && isFreshActiveInningsStart))
               ? mergeBattingStatsListsMonotonic(prev.team2BattingStats, mappedLiveT2Stats)
               : mappedLiveT2Stats;
           }
           next.team1BowlingStats = mergeBowlingStatsLists(
-            urlChanged ? undefined : prev.team1BowlingStats,
+            (urlChanged || prevT1Swapped) ? undefined : prev.team1BowlingStats,
             mappedLiveT1Bowlers,
             !isLiveBatT2 ? next.liveBowlerStats : undefined,
             liveBpo
           );
           next.team2BowlingStats = mergeBowlingStatsLists(
-            urlChanged ? undefined : prev.team2BowlingStats,
+            (urlChanged || prevT2Swapped) ? undefined : prev.team2BowlingStats,
             mappedLiveT2Bowlers,
             isLiveBatT2 ? next.liveBowlerStats : undefined,
             liveBpo
@@ -6852,6 +6944,7 @@ export default function App() {
           const sameActiveInningsPrev =
             sameMatchAndNotReset &&
             !isFreshActiveInningsStart &&
+            !(isLiveBatT2 ? prevT2Swapped : prevT1Swapped) &&
             Boolean(prev.battingTeam && areCricketTeamsSame(prev.battingTeam, next.battingTeam));
           const activeMappedTeamStats = isLiveBatT2 ? mappedLiveT2Stats : mappedLiveT1Stats;
           const incomingActiveList = (Array.isArray(activeMappedTeamStats) && activeMappedTeamStats.length > 0)
@@ -6869,6 +6962,7 @@ export default function App() {
               liveWickets: next.wickets,
               lastWicketBatter: live.lastWicketBatter,
               lastWicketMethod: live.lastWicketMethod,
+              activeBowlerName: next.liveBowler,
             };
             const mergedActive = mergeLiveBatsmenIntoStats(next.battingStats, live.batsmen, mergeOpts);
             if (mergedActive && mergedActive.length > 0) {
@@ -10998,6 +11092,14 @@ export default function App() {
       const baseBattingStats = selectFresherBattingStats(prev.battingStats, dedicatedStats);
       const currentList = isT1Now ? (prev.playerList1 || []) : (prev.playerList2 || []);
 
+      const rawBallWktLabel = wicketLabel || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket);
+      const formattedBallWicketType = isWicket
+        ? buildDismissalString({
+            method: rawBallWktLabel,
+            bowler: !/\brun\s*out\b|রান\s*আউট|retired|রিটায়ার্ড/i.test(rawBallWktLabel) ? prev.liveBowler : undefined,
+          })
+        : undefined;
+
       const {
         nextBattingStats,
         nextActive1,
@@ -11019,7 +11121,7 @@ export default function App() {
         isBye,
         isLegBye,
         isWicket,
-        wicketTypeLabel: wicketLabel || (selectedExtras.wicket ? t.wicketTypes.bowled : t.wicket),
+        wicketTypeLabel: formattedBallWicketType || rawBallWktLabel,
         newBallsCount: newBalls,
         ballsPerOver: bpo,
       });
@@ -11590,7 +11692,17 @@ export default function App() {
       isOut: false
     } : undefined);
     if (player) {
-      setTempEditPlayer({ ...player, name: String(player.name || '').replace(/\*+$/, '').trim() });
+      const existingWT = String(player.wicketType || '').trim();
+      const parsedMethod = !isGenericDismissalText(existingWT)
+        ? (classifyCricketDismissalLabel(existingWT) || (/\bc\s*&\s*b\b/i.test(existingWT) ? 'Caught & Bowled' : ''))
+        : 'Bowled';
+      setTempEditPlayer({
+        ...player,
+        name: cleanPlayerDisplayName(player.name),
+        dismissalMethod: /^c\s*&\s*b\b/i.test(existingWT) ? 'Caught & Bowled' : (parsedMethod || 'Bowled'),
+        dismissalBowler: '',
+        dismissalFielder: '',
+      });
       setEditingPlayerIdx(idx);
     }
   };
@@ -11620,13 +11732,30 @@ export default function App() {
 
       const wasOut = Boolean(stats[editingPlayerIdx]?.isOut);
       const nowOut = Boolean(tempEditPlayer.isOut);
-      const cleanEditedName = String(tempEditPlayer.name || '').replace(/\*+$/, '').trim();
+      const cleanEditedName = cleanPlayerDisplayName(tempEditPlayer.name);
+      const composedFromDetails = (tempEditPlayer.dismissalMethod || tempEditPlayer.dismissalBowler || tempEditPlayer.dismissalFielder)
+        ? buildDismissalString({
+            method: tempEditPlayer.dismissalMethod || tempEditPlayer.wicketType || 'Bowled',
+            bowler: tempEditPlayer.dismissalBowler,
+            catcher: tempEditPlayer.dismissalFielder,
+            keeper: tempEditPlayer.dismissalFielder,
+            fielder: tempEditPlayer.dismissalFielder,
+          })
+        : '';
+      const resolvedWicketType = nowOut
+        ? (composedFromDetails && !isGenericDismissalText(composedFromDetails)
+            ? composedFromDetails
+            : (tempEditPlayer.wicketType && !isGenericDismissalText(tempEditPlayer.wicketType)
+                ? tempEditPlayer.wicketType
+                : buildDismissalString({ method: tempEditPlayer.dismissalMethod || 'Bowled', bowler: prev.liveBowler })))
+        : 'not out';
+      const { dismissalMethod: _dm, dismissalBowler: _db, dismissalFielder: _df, ...cleanTempPlayer } = tempEditPlayer;
       stats[editingPlayerIdx] = {
         ...stats[editingPlayerIdx],
-        ...tempEditPlayer,
+        ...cleanTempPlayer,
         name: cleanEditedName || tempEditPlayer.name,
         yetToBat: false,
-        wicketType: nowOut ? (tempEditPlayer.wicketType && tempEditPlayer.wicketType !== 'not out' ? tempEditPlayer.wicketType : 'out') : 'not out'
+        wicketType: resolvedWicketType
       };
       const updatedPList1 = !isT2Bat && prev.playerList1 && editingPlayerIdx < prev.playerList1.length && cleanEditedName
         ? prev.playerList1.map((n, i) => (i === editingPlayerIdx ? cleanEditedName : n))
@@ -21776,30 +21905,123 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4">
-                    <div className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800 flex-1">
-                      <input 
-                        type="checkbox"
-                        id="edit-is-out"
-                        className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
-                        checked={tempEditPlayer.isOut}
-                        onChange={e => setTempEditPlayer(prev => ({ ...prev, isOut: e.target.checked }))}
-                      />
-                      <label htmlFor="edit-is-out" className="text-xs font-black uppercase text-slate-500 tracking-wider cursor-pointer select-none">{t.out}</label>
+                  <div className="space-y-3">
+                    <div className="flex items-center gap-4">
+                      <div className="flex items-center gap-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800 flex-1">
+                        <input 
+                          type="checkbox"
+                          id="edit-is-out"
+                          className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                          checked={tempEditPlayer.isOut}
+                          onChange={e => setTempEditPlayer(prev => ({
+                            ...prev,
+                            isOut: e.target.checked,
+                            dismissalMethod: prev.dismissalMethod || 'Caught',
+                            dismissalBowler: prev.dismissalBowler || match.liveBowler || '',
+                          }))}
+                        />
+                        <label htmlFor="edit-is-out" className="text-xs font-black uppercase text-slate-500 tracking-wider cursor-pointer select-none">{t.out}</label>
+                      </div>
+                      {tempEditPlayer.isOut && (
+                        <div className="flex-1 space-y-1">
+                          <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">{lang === 'bn' ? 'আউটের ধরণ' : 'Wicket Type'}</label>
+                          <select 
+                            value={tempEditPlayer.dismissalMethod || ''}
+                            onChange={e => {
+                              const nextM = e.target.value;
+                              setTempEditPlayer(prev => ({
+                                ...prev,
+                                dismissalMethod: nextM,
+                                wicketType: buildDismissalString({
+                                  method: nextM,
+                                  bowler: prev.dismissalBowler,
+                                  catcher: prev.dismissalFielder,
+                                  keeper: prev.dismissalFielder,
+                                  fielder: prev.dismissalFielder,
+                                }),
+                              }));
+                            }}
+                            className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border-none px-2 text-xs font-bold"
+                          >
+                            <option value="Caught">{lang === 'bn' ? 'ক্যাচ (Caught)' : 'Caught'}</option>
+                            <option value="Bowled">{lang === 'bn' ? 'বোল্ড (Bowled)' : 'Bowled'}</option>
+                            <option value="LBW">{lang === 'bn' ? 'এলবিডব্লিউ (LBW)' : 'LBW'}</option>
+                            <option value="Stumped">{lang === 'bn' ? 'স্টাম্পড (Stumped)' : 'Stumped'}</option>
+                            <option value="Run Out">{lang === 'bn' ? 'রান আউট (Run Out)' : 'Run Out'}</option>
+                            <option value="Caught & Bowled">{lang === 'bn' ? 'কট ও বোল্ড (C & B)' : 'Caught & Bowled'}</option>
+                            <option value="Hit Wicket">{lang === 'bn' ? 'হিট উইকেট' : 'Hit Wicket'}</option>
+                            <option value="Retired Out">{lang === 'bn' ? 'রিটায়ার্ড আউট' : 'Retired Out'}</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
+
                     {tempEditPlayer.isOut && (
-                      <div className="flex-1 space-y-1">
-                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">{lang === 'bn' ? 'উইকেটের ধরণ' : 'Wicket Type'}</label>
-                        <select 
-                          value={tempEditPlayer.wicketType || ""}
-                          onChange={e => setTempEditPlayer(prev => ({ ...prev, wicketType: e.target.value }))}
-                          className="w-full h-10 rounded-xl bg-slate-50 dark:bg-slate-800 border-none px-2 text-xs font-bold"
-                        >
-                          <option value="">{t.wicket}</option>
-                          {Object.entries(t.wicketTypes as Record<string, string>).map(([key, label]) => (
-                            <option key={key} value={label}>{label}</option>
-                          ))}
-                        </select>
+                      <div className="grid grid-cols-1 gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700/60">
+                        {tempEditPlayer.dismissalMethod !== 'Run Out' && tempEditPlayer.dismissalMethod !== 'Retired Out' && (
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                              {lang === 'bn' ? 'বোলারের নাম' : 'Bowler Name'}
+                            </label>
+                            <Input
+                              value={tempEditPlayer.dismissalBowler || ''}
+                              placeholder={match.liveBowler || (lang === 'bn' ? 'বোলারের নাম লিখুন...' : 'Enter bowler name...')}
+                              onChange={e => {
+                                const bw = e.target.value;
+                                setTempEditPlayer(prev => ({
+                                  ...prev,
+                                  dismissalBowler: bw,
+                                  wicketType: buildDismissalString({
+                                    method: prev.dismissalMethod || 'Bowled',
+                                    bowler: bw,
+                                    catcher: prev.dismissalFielder,
+                                    keeper: prev.dismissalFielder,
+                                    fielder: prev.dismissalFielder,
+                                  }),
+                                }));
+                              }}
+                              className="h-9 text-xs font-bold rounded-lg bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 px-3"
+                            />
+                          </div>
+                        )}
+                        {(tempEditPlayer.dismissalMethod === 'Caught' ||
+                          tempEditPlayer.dismissalMethod === 'Stumped' ||
+                          tempEditPlayer.dismissalMethod === 'Run Out') && (
+                          <div className="space-y-1">
+                            <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">
+                              {tempEditPlayer.dismissalMethod === 'Stumped'
+                                ? (lang === 'bn' ? 'উইকেটকিপারের নাম' : 'Wicketkeeper Name')
+                                : tempEditPlayer.dismissalMethod === 'Run Out'
+                                  ? (lang === 'bn' ? 'রান আউটকারীর নাম' : 'Run Out Fielder(s)')
+                                  : (lang === 'bn' ? 'ক্যাচারের নাম' : 'Catcher Name')}
+                            </label>
+                            <Input
+                              value={tempEditPlayer.dismissalFielder || ''}
+                              placeholder={
+                                tempEditPlayer.dismissalMethod === 'Stumped'
+                                  ? (lang === 'bn' ? 'কিপারের নাম...' : 'Keeper name...')
+                                  : tempEditPlayer.dismissalMethod === 'Run Out'
+                                    ? (lang === 'bn' ? 'ফিল্ডারের নাম...' : 'Fielder name(s)...')
+                                    : (lang === 'bn' ? 'ক্যাচারের নাম...' : 'Catcher name...')
+                              }
+                              onChange={e => {
+                                const fld = e.target.value;
+                                setTempEditPlayer(prev => ({
+                                  ...prev,
+                                  dismissalFielder: fld,
+                                  wicketType: buildDismissalString({
+                                    method: prev.dismissalMethod || 'Caught',
+                                    bowler: prev.dismissalBowler,
+                                    catcher: fld,
+                                    keeper: fld,
+                                    fielder: fld,
+                                  }),
+                                }));
+                              }}
+                              className="h-9 text-xs font-bold rounded-lg bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 px-3"
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

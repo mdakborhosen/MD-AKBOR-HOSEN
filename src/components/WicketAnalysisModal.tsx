@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { BarChart3, ShieldAlert, TrendingDown, X } from 'lucide-react';
 import { MatchState, PlayerStats, getShortTeamName } from '../types';
+import { formatCricketDismissal } from '../utils/batterStatsSync';
 
 export type WicketCategoryKey =
   | 'Caught'
@@ -169,7 +170,8 @@ export function buildWicketBreakdown(
       if (key && seenNames.has(key)) continue;
       if (key) seenNames.add(key);
 
-      const rawText = String(p.wicketType || '').trim() || (lang === 'bn' ? 'আউট' : 'Out');
+      const dism = formatCricketDismissal(p.wicketType, lang);
+      const rawText = dism.detail || dism.badge;
       items.push({
         batterName: cleanName || (lang === 'bn' ? 'ব্যাটসম্যান' : 'Batter'),
         teamName,
@@ -499,7 +501,7 @@ export const WicketAnalysisModal: React.FC<WicketAnalysisModalProps> = ({
                         >
                           <div className="min-w-0">
                             <div className="font-bold text-white truncate">{d.batterName}</div>
-                            <div className="text-[11px] text-slate-400 truncate">
+                            <div className="text-[11px] text-slate-400 whitespace-normal break-words">
                               {d.teamName} • {d.rawText}
                             </div>
                           </div>

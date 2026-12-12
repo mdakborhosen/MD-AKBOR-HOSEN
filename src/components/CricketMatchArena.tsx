@@ -46,6 +46,10 @@ import {
   classifyCricketDismissalLabel,
   mapWicketTypeToShortBallCode,
   enrichRecentOversWithDismissals,
+  formatCricketDismissal,
+  buildDismissalString,
+  cleanPlayerDisplayName,
+  isGenericDismissalText,
   CricketDismissalLabel
 } from '../utils/batterStatsSync';
 
@@ -162,6 +166,12 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
   const [showAddPlayerInput, setShowAddPlayerInput] = useState<'team1' | 'team2' | null>(null);
   const [newBowlerName, setNewBowlerName] = useState('');
   const [showAddBowlerForTeam, setShowAddBowlerForTeam] = useState<1 | 2 | null>(null);
+
+  type InlineDismissalMethod = 'Caught' | 'Bowled' | 'LBW' | 'Run Out' | 'Stumped' | 'Caught & Bowled' | 'Hit Wicket' | 'Retired Out';
+  const [editingDismissalKey, setEditingDismissalKey] = useState<string | null>(null);
+  const [dismissalMethodInput, setDismissalMethodInput] = useState<InlineDismissalMethod>('Caught');
+  const [dismissalBowlerInput, setDismissalBowlerInput] = useState('');
+  const [dismissalFielderInput, setDismissalFielderInput] = useState('');
 
   const curOversNum = Math.floor(match.balls / ballsPerOver);
   const curBallsInOver = match.balls % ballsPerOver;
@@ -316,42 +326,88 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     );
     const teamLabel = teamNum === 1 ? cleanT1 : cleanT2;
 
-    if (hasMeaningfulChosen) {
-      const validCount = chosenBaseStats.filter(p => !isUnmappedShortCode(p)).length;
-      if (rawList.length > validCount) {
-        const extra = rawList
-          .filter(n => !chosenBaseStats.some(d => !isUnmappedShortCode(d) && d.name.toLowerCase() === n.toLowerCase()))
-          .map(name => ({
-            name,
-            runs: 0,
-            balls: 0,
-            fours: 0,
-            sixes: 0,
-            isOut: false,
-            yetToBat: true
-          }));
-        return {
-          players: [...chosenBaseStats, ...extra],
-          isCurrentlyBatting: isTeamBatting
-        };
+    const dedupeTeamPlayers = (list: PlayerStats[]): PlayerStats[] => {
+      const result: PlayerStats[] = [];
+      for (const item of list) {
+        if (!item || isUnmappedShortCode(item)) continue;
+        const cleanName = cleanPlayerDisplayName(item.name);
+        const key = normalizePlayerNameKey(cleanName);
+        if (!key) continue;
+        const existingIdx = result.findIndex((x) => normalizePlayerNameKey(x.name) === key);
+        if (existingIdx === -1) {
+          result.push({ ...item, name: cleanName });
+        } else {
+          const cur = result[existingIdx];
+          const mergedOut = Boolean(cur.isOut || item.isOut);
+          const curWT = cur.wicketType;
+          const incWT = item.wicketType;
+          const nextWT = mergedOut
+            ? (!isGenericDismissalText(incWT) && (isGenericDismissalText(curWT) || String(incWT || '').length >= String(curWT || '').length)
+                ? incWT
+                : (curWT || incWT || 'out'))
+            : (curWT || incWT);
+          result[existingIdx] = {
+            ...cur,
+            ...item,
+            name: cleanName.length >= cur.name.length ? cleanName : cur.name,
+            runs: Math.max(Number(cur.runs) || 0, Number(item.runs) || 0),
+            balls: Math.max(Number(cur.balls) || 0, Number(item.balls) || 0),
+            fours: Math.max(Number(cur.fours) || 0, Number(item.fours) || 0),
+            sixes: Math.max(Number(cur.sixes) || 0, Number(item.sixes) || 0),
+            isOut: mergedOut,
+            yetToBat: mergedOut || !cur.yetToBat || !item.yetToBat ? false : true,
+            wicketType: nextWT,
+          };
+        }
       }
-      return {
-        players: chosenBaseStats,
-        isCurrentlyBatting: isTeamBatting
-      };
-    }
+      return result;
+    };
 
-    if (rawList.length > 0) {
-      return {
-        players: rawList.map((name) => ({
-          name,
+    if (hasMeaningfulChosen) {
+      const dedupedChosen = dedupeTeamPlayers(chosenBaseStats);
+      const existingKeys = new Set(dedupedChosen.map((d) => normalizePlayerNameKey(d.name)));
+      const extra: PlayerStats[] = [];
+      for (const rawName of rawList) {
+        const cleanName = cleanPlayerDisplayName(rawName);
+        const key = normalizePlayerNameKey(cleanName);
+        if (!key || existingKeys.has(key)) continue;
+        existingKeys.add(key);
+        extra.push({
+          name: cleanName,
           runs: 0,
           balls: 0,
           fours: 0,
           sixes: 0,
           isOut: false,
           yetToBat: true
-        })),
+        });
+      }
+      return {
+        players: [...dedupedChosen, ...extra],
+        isCurrentlyBatting: isTeamBatting
+      };
+    }
+
+    if (rawList.length > 0) {
+      const seenKeys = new Set<string>();
+      const uniquePlayers: PlayerStats[] = [];
+      for (const rawName of rawList) {
+        const cleanName = cleanPlayerDisplayName(rawName);
+        const key = normalizePlayerNameKey(cleanName);
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        uniquePlayers.push({
+          name: cleanName,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          isOut: false,
+          yetToBat: true
+        });
+      }
+      return {
+        players: uniquePlayers,
         isCurrentlyBatting: isTeamBatting
       };
     }
@@ -752,6 +808,148 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
     });
   };
 
+  const openInlineDismissalEditor = (pKey: string, teamNum: 1 | 2, player: PlayerStats) => {
+    const raw = String(player.wicketType || '').trim();
+    const isTeamBatting = teamNum === 1 ? !isT2Batting : isT2Batting;
+    const defaultBowler = isTeamBatting
+      ? cleanPlayerDisplayName(match.liveBowlerStats?.name || match.liveBowler)
+      : '';
+    let method: InlineDismissalMethod = 'Caught';
+    let bowler = defaultBowler;
+    let fielder = '';
+
+    if (raw && !isGenericDismissalText(raw) && !/^not\s*out$/i.test(raw)) {
+      if (/^c\s*&\s*b\b/i.test(raw)) {
+        method = 'Caught & Bowled';
+        bowler = cleanPlayerDisplayName(raw.replace(/^c\s*&\s*b\s*/i, '')) || defaultBowler;
+      } else if (/^st(?:umped)?\b/i.test(raw)) {
+        method = 'Stumped';
+        const m = raw.match(/^st(?:umped)?\s+(.+?)(?:\s+b\s+(.+))?$/i);
+        if (m) {
+          fielder = cleanPlayerDisplayName(m[1]).replace(/^\(wk\)$/i, '');
+          bowler = cleanPlayerDisplayName(m[2]) || bowler;
+        }
+      } else if (/^run[\s_-]*out\b/i.test(raw)) {
+        method = 'Run Out';
+        bowler = '';
+        const m = raw.match(/^run[\s_-]*out\s*\(([^)]+)\)/i);
+        if (m) fielder = m[1].trim();
+      } else if (/^lbw\b/i.test(raw)) {
+        method = 'LBW';
+        bowler = cleanPlayerDisplayName(raw.replace(/^lbw(?:\s+b)?\s*/i, '')) || defaultBowler;
+      } else if (/^hit[\s_-]*wicket\b/i.test(raw)) {
+        method = 'Hit Wicket';
+        bowler = cleanPlayerDisplayName(raw.replace(/^hit[\s_-]*wicket(?:\s+b)?\s*/i, '')) || defaultBowler;
+      } else if (/^retired/i.test(raw)) {
+        method = 'Retired Out';
+        bowler = '';
+      } else if (/^(?:b|bowled)\b/i.test(raw)) {
+        method = 'Bowled';
+        bowler = cleanPlayerDisplayName(raw.replace(/^(?:b|bowled)\s+/i, '')) || defaultBowler;
+      } else if (/^(?:c|caught)\b/i.test(raw)) {
+        method = 'Caught';
+        const m = raw.match(/^(?:c|caught)\s+(?:(.+?)\s+)?b\s+(.+)$/i);
+        if (m) {
+          fielder = cleanPlayerDisplayName(m[1] || '');
+          bowler = cleanPlayerDisplayName(m[2]) || defaultBowler;
+        }
+      }
+    }
+
+    setDismissalMethodInput(method);
+    setDismissalBowlerInput(bowler);
+    setDismissalFielderInput(fielder);
+    setEditingDismissalKey(pKey);
+  };
+
+  const handleApplyPlayerDismissal = (teamNum: 1 | 2, playerIdx: number) => {
+    const customWicketType = buildDismissalString({
+      method: dismissalMethodInput,
+      bowler: dismissalBowlerInput,
+      catcher: dismissalMethodInput === 'Caught' ? dismissalFielderInput : undefined,
+      keeper: dismissalMethodInput === 'Stumped' ? dismissalFielderInput : undefined,
+      fielder: dismissalMethodInput === 'Run Out' ? dismissalFielderInput : undefined,
+    });
+
+    onUpdateMatch((prev) => {
+      const bpo = prev.format === '100' ? 5 : (ballsPerOver || 6);
+      const isThisTeamBatting = (teamNum === 1 && !isT2Batting) || (teamNum === 2 && isT2Batting);
+      const dedicatedStats = teamNum === 1 ? prev.team1BattingStats : prev.team2BattingStats;
+      const fresherStats = isThisTeamBatting
+        ? selectFresherBattingStats(prev.battingStats, dedicatedStats)
+        : (Array.isArray(dedicatedStats) ? dedicatedStats : []);
+      const renderedPlayers = teamNum === 1 ? team1Data.players : team2Data.players;
+      const baseStats = (fresherStats.length >= renderedPlayers.length ? fresherStats : renderedPlayers).map(p => ({ ...p }));
+
+      const targetPlayer = baseStats[playerIdx];
+      if (!targetPlayer) return prev;
+      const wasAlreadyOut = Boolean(targetPlayer.isOut);
+
+      baseStats[playerIdx] = {
+        ...targetPlayer,
+        isOut: true,
+        yetToBat: false,
+        wicketType: customWicketType,
+      };
+
+      let nextA1 = prev.activeBatsman1Idx;
+      let nextA2 = prev.activeBatsman2Idx;
+      let nextStrike = prev.onStrikeIdx ?? 0;
+      let nextWkts = prev.wickets;
+
+      if (isThisTeamBatting && !wasAlreadyOut) {
+        nextWkts = Math.min(prev.maxWickets || 10, prev.wickets + 1);
+        const hasWaiting = baseStats.some((p, idx) => idx !== playerIdx && !p.isOut && !isUnmappedPlayerCode(p) && idx !== prev.activeBatsman1Idx && idx !== prev.activeBatsman2Idx);
+        if (!hasWaiting) {
+          const teamNames = (teamNum === 1 ? prev.playerList1 : prev.playerList2) || [];
+          const existingKeys = new Set(baseStats.map(p => normalizePlayerNameKey(p.name)));
+          const unusedName = teamNames.find(n => {
+            const k = normalizePlayerNameKey(n);
+            return Boolean(k && !existingKeys.has(k));
+          });
+          if (unusedName) {
+            baseStats.push({ name: cleanPlayerDisplayName(unusedName), runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: false, wicketType: 'not out' });
+          } else if (baseStats.length < 11) {
+            baseStats.push({ name: `Batter ${baseStats.length + 1}`, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: false, wicketType: 'not out' });
+          }
+        }
+        const cand1 = prev.activeBatsman1Idx === playerIdx ? undefined : prev.activeBatsman1Idx;
+        const cand2 = prev.activeBatsman2Idx === playerIdx ? undefined : prev.activeBatsman2Idx;
+        const resolved = resolveActiveBatterIndices(baseStats, cand1, cand2);
+        nextA1 = resolved.active1Idx;
+        nextA2 = resolved.active2Idx;
+        if (typeof nextA1 === 'number' && baseStats[nextA1]) {
+          baseStats[nextA1] = { ...baseStats[nextA1], yetToBat: false, wicketType: 'not out' };
+        }
+        if (typeof nextA2 === 'number' && baseStats[nextA2]) {
+          baseStats[nextA2] = { ...baseStats[nextA2], yetToBat: false, wicketType: 'not out' };
+        }
+        if (nextStrike === 1 && nextA2 === null && nextA1 !== null) nextStrike = 0;
+        else if (nextStrike === 0 && nextA1 === null && nextA2 !== null) nextStrike = 1;
+      }
+
+      const updatedTeamScoreStr = isThisTeamBatting && !wasAlreadyOut
+        ? `${prev.score}/${nextWkts} (${Math.floor(prev.balls / bpo)}.${prev.balls % bpo})`
+        : undefined;
+
+      return {
+        ...prev,
+        wickets: isThisTeamBatting ? nextWkts : prev.wickets,
+        team1Score: teamNum === 1 && updatedTeamScoreStr ? updatedTeamScoreStr : prev.team1Score,
+        team2Score: teamNum === 2 && updatedTeamScoreStr ? updatedTeamScoreStr : prev.team2Score,
+        battingStats: isThisTeamBatting ? baseStats : prev.battingStats,
+        team1BattingStats: teamNum === 1 ? baseStats : prev.team1BattingStats,
+        team2BattingStats: teamNum === 2 ? baseStats : prev.team2BattingStats,
+        activeBatsman1Idx: isThisTeamBatting ? nextA1 : prev.activeBatsman1Idx,
+        activeBatsman2Idx: isThisTeamBatting ? nextA2 : prev.activeBatsman2Idx,
+        onStrikeIdx: isThisTeamBatting ? nextStrike : prev.onStrikeIdx,
+      };
+    });
+
+    setEditingDismissalKey(null);
+    toast.success(lang === 'bn' ? 'আউটের ধরন ও ফিল্ডার/বোলারের নাম সংরক্ষণ করা হয়েছে' : 'Dismissal details updated');
+  };
+
   const renderTeamScorecardPanel = (teamNum: 1 | 2) => {
     const teamName = teamNum === 1 ? cleanT1 : cleanT2;
     const { players, isCurrentlyBatting } = teamNum === 1 ? team1Data : team2Data;
@@ -939,6 +1137,8 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                 const srVal = p.balls > 0 ? ((p.runs / p.balls) * 100).toFixed(1) : '0.0';
                 const boundaryRuns = (p.fours || 0) * 4 + (p.sixes || 0) * 6;
                 const boundaryPct = p.runs > 0 ? Math.min(100, Math.round((boundaryRuns / p.runs) * 100)) : 0;
+                const dismInfo = p.isOut ? formatCricketDismissal(p.wicketType, lang) : null;
+                const cleanDispName = cleanPlayerDisplayName(p.name) || String(p.name || '').replace(/\*+$/, '').trim();
 
                 return (
                   <React.Fragment key={pKey}>
@@ -954,13 +1154,13 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                         <div className="flex flex-col gap-0.5">
                           <div className="flex items-center gap-1.5">
                             <span className="text-[9px] font-mono text-slate-500 w-3.5 shrink-0">{visibleOrder}.</span>
-                            <span className="truncate">{String(p.name || '').replace(/\*+$/, '').trim()}</span>
+                            <span className="truncate">{cleanDispName}</span>
                             {onOpenPlayerProfile && (
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onOpenPlayerProfile(p.name, teamName);
+                                  onOpenPlayerProfile(cleanDispName, teamName);
                                 }}
                                 className="p-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/35 text-indigo-300 border border-indigo-400/30 cursor-pointer shrink-0 transition-colors"
                                 title={lang === 'bn' ? 'প্লেয়ার প্রোফাইল দেখুন' : 'View Player Profile'}
@@ -980,9 +1180,9 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                               <span className="px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[8px] font-black shrink-0">B2</span>
                             )}
                           </div>
-                          {p.isOut && p.wicketType && (
-                            <span className="text-[10px] font-normal text-rose-300/85 pl-5 truncate max-w-[160px] sm:max-w-[230px]">
-                              {p.wicketType}
+                          {p.isOut && dismInfo && (
+                            <span className="text-[10px] font-normal text-rose-300/90 pl-5 whitespace-normal break-words leading-snug">
+                              {dismInfo.detail || dismInfo.badge}
                             </span>
                           )}
                         </div>
@@ -995,15 +1195,15 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                       <td className="py-2.5 pl-1.5 pr-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
                           {p.isOut ? (
-                            <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[9px] font-black uppercase truncate max-w-[95px]">
-                              {p.wicketType || (lang === 'bn' ? 'আউট' : 'Out')}
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[9px] font-black uppercase whitespace-nowrap">
+                              {dismInfo?.badge || (lang === 'bn' ? 'আউট' : 'Out')}
                             </span>
                           ) : !isEffectivelyYetToBat ? (
-                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] font-black uppercase">
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] font-black uppercase whitespace-nowrap">
                               {lang === 'bn' ? 'নট আউট' : 'Not Out'}
                             </span>
                           ) : (
-                            <span className="px-1.5 py-0.5 rounded-full bg-white/5 text-slate-400 text-[9px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded-full bg-white/5 text-slate-400 text-[9px] font-bold whitespace-nowrap">
                               {lang === 'bn' ? 'অপেক্ষমাণ' : 'Yet to Bat'}
                             </span>
                           )}
@@ -1048,11 +1248,148 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                                   </div>
                                   <div className="p-1.5 rounded-xl bg-slate-950/90 border border-white/10 col-span-3 sm:col-span-1">
                                     <div className="text-[9px] text-slate-400 uppercase font-sans">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</div>
-                                    <div className="text-xs font-black text-indigo-300">
-                                      {p.isOut ? (p.wicketType || (lang === 'bn' ? 'আউট' : 'Out')) : (lang === 'bn' ? 'নট আউট' : 'Not Out')}
+                                    <div className="text-xs font-black text-indigo-300 whitespace-normal break-words">
+                                      {p.isOut ? (dismInfo?.detail || dismInfo?.badge || (lang === 'bn' ? 'আউট' : 'Out')) : (lang === 'bn' ? 'নট আউট' : 'Not Out')}
                                     </div>
                                   </div>
                                 </div>
+
+                                {/* Inline Dismissal Editor (when marking out or editing out details) */}
+                                {editingDismissalKey === pKey && (() => {
+                                  const oppBowlers = (teamNum === 1 ? team1Bowlers : team2Bowlers).map((b) => cleanPlayerDisplayName(b.name)).filter(Boolean);
+                                  const oppSquad = ((teamNum === 1 ? match.playerList2 : match.playerList1) || [])
+                                    .map((nm) => cleanPlayerDisplayName(nm))
+                                    .filter((nm) => Boolean(nm && !isRawUnmappedCodeString(nm)));
+                                  const fielderOptions = Array.from(new Set([...oppSquad, ...oppBowlers]));
+                                  const needsBowler = dismissalMethodInput !== 'Run Out' && dismissalMethodInput !== 'Retired Out';
+                                  const needsFielder = dismissalMethodInput === 'Caught' || dismissalMethodInput === 'Stumped' || dismissalMethodInput === 'Run Out';
+                                  const fielderLabel = dismissalMethodInput === 'Stumped'
+                                    ? (lang === 'bn' ? 'কিপারের নাম' : 'Wicketkeeper Name')
+                                    : dismissalMethodInput === 'Run Out'
+                                      ? (lang === 'bn' ? 'রান আউট কারীর নাম' : 'Run Out Fielder(s)')
+                                      : (lang === 'bn' ? 'ক্যাচারের নাম' : 'Catcher Name');
+                                  return (
+                                    <div
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="p-2.5 rounded-xl bg-slate-950/95 border border-rose-500/35 space-y-2"
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="text-[10px] font-black uppercase tracking-wider text-rose-300">
+                                          {lang === 'bn' ? 'আউটের ধরন ও বোলার/ফিল্ডার নির্বাচন' : 'Set Dismissal Type & Fielder/Bowler'}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingDismissalKey(null)}
+                                          className="text-slate-400 hover:text-white cursor-pointer"
+                                        >
+                                          <X size={13} />
+                                        </button>
+                                      </div>
+
+                                      <div className="grid grid-cols-4 sm:grid-cols-8 gap-1">
+                                        {([
+                                          { val: 'Caught', bn: 'ক্যাচ' },
+                                          { val: 'Bowled', bn: 'বোল্ড' },
+                                          { val: 'LBW', bn: 'এলবিডব্লিউ' },
+                                          { val: 'Run Out', bn: 'রান আউট' },
+                                          { val: 'Stumped', bn: 'স্টাম্পিং' },
+                                          { val: 'Caught & Bowled', bn: 'কট ও বোল্ড' },
+                                          { val: 'Hit Wicket', bn: 'হিট উই.' },
+                                          { val: 'Retired Out', bn: 'রিটায়ার্ড' },
+                                        ] as Array<{ val: InlineDismissalMethod; bn: string }>).map((opt) => (
+                                          <button
+                                            key={opt.val}
+                                            type="button"
+                                            onClick={() => setDismissalMethodInput(opt.val)}
+                                            className={`py-1 px-1.5 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
+                                              dismissalMethodInput === opt.val
+                                                ? 'bg-rose-600 text-white border-rose-400'
+                                                : 'bg-slate-900 text-slate-300 border-white/10 hover:border-white/25'
+                                            }`}
+                                          >
+                                            {lang === 'bn' ? opt.bn : opt.val}
+                                          </button>
+                                        ))}
+                                      </div>
+
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {needsBowler && (
+                                          <div className="space-y-1">
+                                            <label className="text-[9px] font-bold uppercase text-slate-400">
+                                              {lang === 'bn' ? 'বোলারের নাম' : 'Bowler Name'}
+                                            </label>
+                                            <input
+                                              type="text"
+                                              value={dismissalBowlerInput}
+                                              onChange={(e) => setDismissalBowlerInput(e.target.value)}
+                                              placeholder={lang === 'bn' ? 'বোলারের নাম...' : 'Bowler name...'}
+                                              className="w-full bg-slate-900 border border-slate-700 focus:border-rose-400 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                                            />
+                                            {oppBowlers.length > 0 && (
+                                              <div className="flex flex-wrap gap-1">
+                                                {oppBowlers.slice(0, 6).map((bwName) => (
+                                                  <button
+                                                    key={bwName}
+                                                    type="button"
+                                                    onClick={() => setDismissalBowlerInput(bwName)}
+                                                    className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/25 text-[9px] cursor-pointer"
+                                                  >
+                                                    {bwName}
+                                                  </button>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+
+                                        {needsFielder && (
+                                          <div className="space-y-1">
+                                            <label className="text-[9px] font-bold uppercase text-slate-400">{fielderLabel}</label>
+                                            <input
+                                              type="text"
+                                              value={dismissalFielderInput}
+                                              onChange={(e) => setDismissalFielderInput(e.target.value)}
+                                              placeholder={fielderLabel}
+                                              className="w-full bg-slate-900 border border-slate-700 focus:border-rose-400 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                                            />
+                                            {fielderOptions.length > 0 && (
+                                              <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
+                                                {fielderOptions.slice(0, 11).map((fName) => (
+                                                  <button
+                                                    key={fName}
+                                                    type="button"
+                                                    onClick={() => setDismissalFielderInput(fName)}
+                                                    className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 text-amber-200 border border-amber-400/25 text-[9px] cursor-pointer"
+                                                  >
+                                                    {fName}
+                                                  </button>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center justify-end gap-1.5 pt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingDismissalKey(null)}
+                                          className="px-2.5 py-1 rounded-lg bg-white/10 text-slate-300 text-[10px] font-bold cursor-pointer"
+                                        >
+                                          {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleApplyPlayerDismissal(teamNum, idx)}
+                                          className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Check size={11} />
+                                          <span>{lang === 'bn' ? 'সংরক্ষণ করুন' : 'Save Out'}</span>
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
 
                                 {/* Quick Player Action Controls */}
                                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1076,20 +1413,42 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                                         +{rVal}
                                       </button>
                                     ))}
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleTogglePlayerOut(teamNum, idx);
-                                      }}
-                                      className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-all ${
-                                        p.isOut
-                                          ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
-                                          : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
-                                      }`}
-                                    >
-                                      {p.isOut ? (lang === 'bn' ? 'নট আউট করুন' : 'Mark Not Out') : (lang === 'bn' ? 'আউট করুন' : 'Mark Out')}
-                                    </button>
+                                    {p.isOut ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            openInlineDismissalEditor(pKey, teamNum, p);
+                                          }}
+                                          className="px-2 py-1 rounded-lg text-[10px] font-bold border bg-rose-500/20 border-rose-400/40 text-rose-200 cursor-pointer transition-all"
+                                        >
+                                          {lang === 'bn' ? 'আউটের ধরণ' : 'Edit Out'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setEditingDismissalKey(null);
+                                            handleTogglePlayerOut(teamNum, idx);
+                                          }}
+                                          className="px-2 py-1 rounded-lg text-[10px] font-bold border bg-emerald-500/20 border-emerald-400/40 text-emerald-300 cursor-pointer transition-all"
+                                        >
+                                          {lang === 'bn' ? 'নট আউট করুন' : 'Mark Not Out'}
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openInlineDismissalEditor(pKey, teamNum, p);
+                                        }}
+                                        className="px-2 py-1 rounded-lg text-[10px] font-bold border bg-rose-500/20 border-rose-400/40 text-rose-300 cursor-pointer transition-all"
+                                      >
+                                        {lang === 'bn' ? 'আউট করুন' : 'Mark Out'}
+                                      </button>
+                                    )}
                                   </div>
 
                                   <div className="flex items-center gap-1.5">
@@ -1098,7 +1457,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          onOpenPlayerProfile(p.name, teamName);
+                                          onOpenPlayerProfile(cleanDispName, teamName);
                                         }}
                                         className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
                                       >

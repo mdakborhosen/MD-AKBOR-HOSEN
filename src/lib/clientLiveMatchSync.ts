@@ -294,14 +294,20 @@ export function parseClientCricketHtml(
               }
             }
           }
+          const cleanCrexClientName = (raw: string): string =>
+            String(raw || '')
+              .replace(/\*+$/, '')
+              .replace(/\s*\((?:C|VC|WK|SUB)\)\s*$/gi, '')
+              .replace(/\s+/g, ' ')
+              .trim();
           const ingestPlayerEntry = (p: any) => {
             if (!p || typeof p !== 'object') return;
             const rawKey = p.f_key ?? p.fkey ?? p.playerId ?? p.id;
             const rawName = p.n ?? p.name ?? p.fullName ?? p.fn ?? p.playerName;
             if (rawKey && rawName && typeof rawName === 'string') {
               const kNorm = String(rawKey).replace(/^p_/, '').trim();
-              const nNorm = rawName.trim();
-              if (kNorm && nNorm && (!playerMap[kNorm] || nNorm.length > playerMap[kNorm].length)) {
+              const nNorm = cleanCrexClientName(rawName);
+              if (kNorm && nNorm && (!playerMap[kNorm] || nNorm.length >= playerMap[kNorm].length)) {
                 playerMap[kNorm] = nNorm;
               }
             }
@@ -404,28 +410,46 @@ export function parseClientCricketHtml(
       let isFinished = false;
       let isUpcoming = crexStatusCode === 0 && sc4.length === 0 && !(sv3 && typeof sv3.score1 === 'string' && sv3.score1.includes('-'));
 
+      const cleanNameClient = (v?: any) =>
+        String(v || '')
+          .replace(/\*+$/, '')
+          .replace(/\s*\((?:C|VC|WK|SUB)\)\s*$/gi, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
       if (sv3 && typeof sv3 === 'object') {
         if (typeof sv3.p1f === 'string' && (sv3.player_full_name1 || sv3.pname1)) {
-          playerMap[sv3.p1f.replace(/^p_/, '').trim()] = String(sv3.player_full_name1 || sv3.pname1).trim();
+          const n1 = cleanNameClient(sv3.player_full_name1 || sv3.pname1);
+          if (n1) playerMap[sv3.p1f.replace(/^p_/, '').trim()] = n1;
         }
         if (typeof sv3.p2f === 'string' && (sv3.player_full_name2 || sv3.pname2)) {
-          playerMap[sv3.p2f.replace(/^p_/, '').trim()] = String(sv3.player_full_name2 || sv3.pname2).trim();
+          const n2 = cleanNameClient(sv3.player_full_name2 || sv3.pname2);
+          if (n2) playerMap[sv3.p2f.replace(/^p_/, '').trim()] = n2;
+        }
+        if (typeof sv3.b === 'string' && (sv3.bowler_full_name || sv3.bname)) {
+          const nb = cleanNameClient(sv3.bowler_full_name || sv3.bname);
+          if (nb) playerMap[sv3.b.split('.')[0].replace(/^p_/, '').trim()] = nb;
         }
         if (typeof sv3.lwfkey === 'string' && sv3.lwname1) {
           const klw = sv3.lwfkey.replace(/^p_/, '').trim();
-          playerMap[klw] = String(sv3.lwname1).trim();
-          lastWicketBatter = String(sv3.lwname1).trim();
+          const nLw = cleanNameClient(sv3.lwname1);
+          if (nLw) playerMap[klw] = nLw;
+          lastWicketBatter = nLw;
         } else if (typeof sv3.lwname1 === 'string' && sv3.lwname1.trim()) {
-          lastWicketBatter = sv3.lwname1.trim();
+          lastWicketBatter = cleanNameClient(sv3.lwname1);
         }
         if (typeof sv3.x === 'string' && sv3.x.includes('.')) {
-          const outCode = sv3.x.split('.')[6];
+          const outCode = (sv3.x.split('.')[6] || '').trim();
           if (outCode === '1') lastWicketMethod = 'Bowled';
-          else if (outCode === '2') lastWicketMethod = 'Caught';
-          else if (outCode === '3') lastWicketMethod = 'LBW';
-          else if (outCode === '4') lastWicketMethod = 'Run Out';
-          else if (outCode === '5') lastWicketMethod = 'Stumped';
+          else if (outCode === '2' || outCode === '7') lastWicketMethod = 'Caught';
+          else if (outCode === '3') lastWicketMethod = 'Caught & Bowled';
+          else if (outCode === '4' || outCode === '9') lastWicketMethod = 'Run Out';
+          else if (outCode === '5') lastWicketMethod = 'LBW';
           else if (outCode === '6') lastWicketMethod = 'Hit Wicket';
+          else if (outCode === '8') lastWicketMethod = 'Stumped';
+          else if (outCode === '10') lastWicketMethod = 'Obstructing';
+          else if (outCode === '12') lastWicketMethod = 'Retired Out';
+          else if (outCode === '14') lastWicketMethod = 'Timed Out';
         }
         if (Array.isArray(sv3.lastovers) && sv3.lastovers.length > 0) {
           const parsedOversRaw = sv3.lastovers
@@ -489,8 +513,8 @@ export function parseClientCricketHtml(
       const decodeBowler = (raw: string) => {
         const parts = String(raw || '').split('/')[0].split('.');
         const pId = (parts[0] || '').replace(/^p_/, '').replace(/\*/g, '').trim();
-        const mapped = lookupPlayerName(pId);
-        const name = mapped || pId || 'Bowler';
+        const mapped = cleanNameClient(lookupPlayerName(pId));
+        const name = mapped || cleanNameClient(pId) || 'Bowler';
         const isRaw = !mapped && isRawCrexCodeClient(pId);
         const runs = parseInt(parts[1] || '0', 10) || 0;
         const balls = parseInt(parts[2] || '0', 10) || 0;
@@ -504,8 +528,8 @@ export function parseClientCricketHtml(
       const decodeBatter = (raw: string) => {
         const parts = String(raw || '').split('/')[0].split('.');
         const pId = (parts[0] || '').replace(/^p_/, '').replace(/\*/g, '').trim();
-        const mapped = lookupPlayerName(pId);
-        const name = mapped || pId || 'Player';
+        const mapped = cleanNameClient(lookupPlayerName(pId));
+        const name = mapped || cleanNameClient(pId) || 'Player';
         const isRaw = !mapped && isRawCrexCodeClient(pId);
         if (parts.length <= 1) {
           return { pId, name, isRaw, runs: 0, balls: 0, fours: 0, sixes: 0, isOut: false, yetToBat: true };
@@ -518,22 +542,69 @@ export function parseClientCricketHtml(
         if (parts.length <= 5 || !outCode || outCode === '0') {
           return { pId, name, isRaw, runs, balls, fours, sixes, isOut: false, yetToBat: false, wicketType: 'not out' };
         }
-        const bwName = parts[8] ? (lookupPlayerName(parts[8]) || parts[8]) : '';
-        const fldName = parts[9] ? (lookupPlayerName(parts[9]) || parts[9]) : '';
+        const resolveSubClient = (rawField?: string) => {
+          const cleaned = cleanNameClient(rawField);
+          if (!cleaned) return '';
+          if (/^sub$/i.test(cleaned)) return '(sub)';
+          const looked = cleanNameClient(lookupPlayerName(cleaned));
+          return looked || (isRawCrexCodeClient(cleaned) ? '' : cleaned);
+        };
+        const p8Name = parts[8] ? resolveSubClient(parts[8]) : '';
+        const p9Name = parts[9] ? resolveSubClient(parts[9]) : '';
         let wicketType = 'out';
-        if (outCode === '1') wicketType = bwName ? `b ${bwName}` : 'bowled';
-        else if (outCode === '2') wicketType = fldName && bwName ? (fldName === bwName ? `c & b ${bwName}` : `c ${fldName} b ${bwName}`) : (bwName ? `caught b ${bwName}` : 'caught');
-        else if (outCode === '3') wicketType = bwName ? `lbw b ${bwName}` : 'lbw';
-        else if (outCode === '4') wicketType = fldName ? `run out (${fldName})` : 'run out';
-        else if (outCode === '5') wicketType = (fldName && bwName) ? `st ${fldName} b ${bwName}` : 'stumped';
-        return { pId, name, isRaw, runs, balls, fours, sixes, isOut: outCode !== '7', yetToBat: false, wicketType };
+        let isOutFlag = true;
+        if (outCode === '1') {
+          wicketType = p8Name ? `b ${p8Name}` : 'bowled';
+        } else if (outCode === '2') {
+          if (p9Name && p8Name && p9Name.toLowerCase() === p8Name.toLowerCase()) wicketType = `c & b ${p8Name}`;
+          else if (p9Name && p8Name) wicketType = `c ${p9Name} b ${p8Name}`;
+          else if (p8Name) wicketType = `caught b ${p8Name}`;
+          else if (p9Name) wicketType = `c ${p9Name}`;
+          else wicketType = 'caught';
+        } else if (outCode === '3') {
+          wicketType = p8Name ? `c & b ${p8Name}` : 'c & b';
+        } else if (outCode === '4') {
+          if (p8Name && p9Name && p8Name.toLowerCase() !== p9Name.toLowerCase()) {
+            wicketType = `run out (${p8Name} / ${p9Name})`;
+          } else {
+            const singleFld = p9Name || p8Name;
+            wicketType = singleFld ? `run out (${singleFld})` : 'run out';
+          }
+        } else if (outCode === '5') {
+          wicketType = p8Name ? `lbw b ${p8Name}` : 'lbw';
+        } else if (outCode === '6') {
+          wicketType = p8Name ? `hit wicket b ${p8Name}` : 'hit wicket';
+        } else if (outCode === '7') {
+          if (p9Name && p8Name) wicketType = `c ${p9Name} b ${p8Name}`;
+          else if (p8Name) wicketType = `c (wk) b ${p8Name}`;
+          else wicketType = 'caught';
+        } else if (outCode === '8') {
+          if (p9Name && p8Name) wicketType = `st ${p9Name} b ${p8Name}`;
+          else if (p8Name) wicketType = `st (wk) b ${p8Name}`;
+          else wicketType = 'stumped';
+        } else if (outCode === '9') {
+          wicketType = p8Name ? `run out (mankad b ${p8Name})` : 'run out (mankad)';
+        } else if (outCode === '10') {
+          wicketType = 'obstructing the field';
+        } else if (outCode === '11') {
+          wicketType = 'retired hurt';
+          isOutFlag = false;
+        } else if (outCode === '12') {
+          wicketType = 'retired out';
+        } else if (outCode === '13') {
+          wicketType = 'absent hurt';
+          isOutFlag = false;
+        } else if (outCode === '14') {
+          wicketType = 'timed out';
+        }
+        return { pId, name, isRaw, runs, balls, fours, sixes, isOut: isOutFlag, yetToBat: false, wicketType };
       };
 
       const domBatters: Array<{ name: string; runs: number; balls: number; fours: number; sixes: number }> = [];
       const domBatRegex = /([A-Z][A-Za-z.'\s-]{1,28}?)\*?\s+(\d{1,3})\s*\(\s*(\d{1,3})\s*\)\s*(?:4s:\s*(\d{1,2})\s*6s:\s*(\d{1,2}))?/g;
       let dmB: RegExpExecArray | null;
       while ((dmB = domBatRegex.exec(bodyText)) !== null && domBatters.length < 4) {
-        const cName = dmB[1].replace(/^\+\s*/, '').replace(/\*+$/, '').trim();
+        const cName = cleanNameClient(dmB[1].replace(/^\+\s*/, ''));
         if (cName && !isRawCrexCodeClient(cName) && !/^(?:last|recent|over|overs|run|runs|target|crr|rrr|par)$/i.test(cName)) {
           domBatters.push({
             name: cName,
@@ -632,36 +703,47 @@ export function parseClientCricketHtml(
         }
 
         const parseCompactS = (sVal: any) => {
-          if (typeof sVal !== 'string' || !sVal.trim()) return {};
+          if (typeof sVal !== 'string' || !sVal.trim()) return { isExplicitPair: false };
           const parseNums = (half: string) => {
-            const nums = half.replace(/\*/g, '').trim().split('.').map((t) => parseInt(t.replace(/\D/g, ''), 10));
+            const nums = half.replace(/\*/g, '').trim().split('.').map((t) => {
+              const d = t.replace(/\D/g, '');
+              return d !== '' ? parseInt(d, 10) : NaN;
+            });
             return nums.length >= 2 && !isNaN(nums[0]) && !isNaN(nums[1])
               ? { runs: nums[0], balls: nums[1], fours: !isNaN(nums[2]) ? nums[2] : 0, sixes: !isNaN(nums[3]) ? nums[3] : 0 }
               : undefined;
           };
           if (sVal.includes('/')) {
             const [h1, h2] = sVal.split('/');
-            return { half1: parseNums(h1), half2: parseNums(h2) };
+            return { half1: parseNums(h1), half2: parseNums(h2), isExplicitPair: true };
           }
           const single = parseNums(sVal);
-          if (!single) return {};
-          return (Number(sv3?.os2) === 1 && Number(sv3?.os1) !== 1) ? { half2: single } : { half1: single };
+          if (!single) return { isExplicitPair: false };
+          return (Number(sv3?.os2) === 1 && Number(sv3?.os1) !== 1)
+            ? { half2: single, isExplicitPair: false }
+            : { half1: single, isExplicitPair: false };
         };
         const compactPair = parseCompactS(sv3?.s);
 
         const syncBatterFromSv3 = (pIdRaw: any, fallbackName: any, rRaw: any, bRaw: any, fRaw: any, s6Raw: any, compact?: any) => {
           const pId = String(pIdRaw || '').replace(/^p_/, '').trim();
-          const bName = (lookupPlayerName(pId) || String(fallbackName || pId)).replace(/\*+$/, '').trim();
+          const bName = cleanNameClient(lookupPlayerName(pId) || String(fallbackName || pId));
           if (!bName || isRawCrexCodeClient(bName)) return;
           const bLower = bName.toLowerCase();
-          const surname = bLower.split(/\s+/).pop() || '';
-          const domMatch = domBatters.find((db) => db.name.toLowerCase() === bLower || (surname.length >= 3 && db.name.toLowerCase().endsWith(' ' + surname)));
-          const rVal = Math.max(parseInt(String(rRaw ?? ''), 10) || compact?.runs || 0, domMatch?.runs || 0);
-          const bVal = Math.max(parseInt(String(bRaw ?? ''), 10) || compact?.balls || 0, domMatch?.balls || 0);
-          const f4Val = Math.max(parseInt(String(fRaw ?? ''), 10) || compact?.fours || 0, domMatch?.fours || 0);
-          const s6Val = Math.max(parseInt(String(s6Raw ?? ''), 10) || compact?.sixes || 0, domMatch?.sixes || 0);
+          const parsedR = parseInt(String(rRaw ?? '').replace(/\D/g, ''), 10);
+          const parsedB = parseInt(String(bRaw ?? '').replace(/\D/g, ''), 10);
+          const parsedF = parseInt(String(fRaw ?? '').replace(/\D/g, ''), 10);
+          const parsedS6 = parseInt(String(s6Raw ?? '').replace(/\D/g, ''), 10);
+          const hasExplicitRaw = !isNaN(parsedR) || !isNaN(parsedB);
+          const usableCompact = (!hasExplicitRaw || compactPair.isExplicitPair) ? compact : undefined;
+          // Exact full normalized name match only (prevents sibling/surname collisions)
+          const domMatch = domBatters.find((db) => db.name.toLowerCase() === bLower);
+          const rVal = Math.max(!isNaN(parsedR) ? parsedR : (usableCompact?.runs ?? 0), domMatch?.runs || 0);
+          const bVal = Math.max(!isNaN(parsedB) ? parsedB : (usableCompact?.balls ?? 0), domMatch?.balls || 0);
+          const f4Val = Math.max(!isNaN(parsedF) ? parsedF : (usableCompact?.fours ?? 0), domMatch?.fours || 0);
+          const s6Val = Math.max(!isNaN(parsedS6) ? parsedS6 : (usableCompact?.sixes ?? 0), domMatch?.sixes || 0);
 
-          const idx = activeInn.decodedBat.findIndex((x: any) => (pId && x.pId === pId) || x.name.toLowerCase() === bLower);
+          const idx = activeInn.decodedBat.findIndex((x: any) => (pId && x.pId === pId) || cleanNameClient(x.name).toLowerCase() === bLower);
           if (idx !== -1) {
             const cur = activeInn.decodedBat[idx];
             if (!cur.isOut) {
@@ -689,7 +771,7 @@ export function parseClientCricketHtml(
         }
 
         const upsertSv3Bw = (nameRaw: any, bwrRaw: any, ovRaw: any, ecoRaw: any, idRaw?: any) => {
-          const bwName = String(nameRaw || '').replace(/\*+$/, '').trim();
+          const bwName = cleanNameClient(nameRaw);
           const bwr = String(bwrRaw || '').trim();
           if (!bwName || isRawCrexCodeClient(bwName) || !bwr.includes('-')) return;
           const [wStr, rStr] = bwr.split('-');
@@ -700,7 +782,7 @@ export function parseClientCricketHtml(
           const bwBalls = (parseInt(ow || '0', 10) || 0) * bpo + (parseInt(ob || '0', 10) || 0);
           const econ = bwBalls > 0 ? (rVal / (bwBalls / bpo)).toFixed(2) : String(ecoRaw || '0.00');
           const pId = String(idRaw || '').split('.')[0].replace(/^p_/, '').trim();
-          const idx = activeInn.decodedBowl.findIndex((b: any) => (pId && b.pId === pId) || b.name.toLowerCase() === bwName.toLowerCase());
+          const idx = activeInn.decodedBowl.findIndex((b: any) => (pId && b.pId === pId) || cleanNameClient(b.name).toLowerCase() === bwName.toLowerCase());
           if (idx !== -1) {
             if (bwBalls >= (activeInn.decodedBowl[idx].balls || 0)) {
               activeInn.decodedBowl[idx] = { ...activeInn.decodedBowl[idx], name: bwName, wickets: wVal, runs: rVal, balls: bwBalls, overs: ovStr, economy: econ };

@@ -348,7 +348,7 @@ export const fetchUserCalendars = async (accessToken: string): Promise<GCalCalen
   });
 
   if (!response.ok) {
-    const err = await response.json();
+    const err = await response.json().catch(() => ({}));
     throw new Error(err?.error?.message || 'Failed to fetch user calendars');
   }
 
@@ -382,7 +382,7 @@ export const fetchCalendarEvents = async (
   );
 
   if (!response.ok) {
-    const err = await response.json();
+    const err = await response.json().catch(() => ({}));
     throw new Error(err?.error?.message || 'Failed to fetch calendar events');
   }
 
@@ -409,7 +409,7 @@ export const createGoogleCalendarEvent = async (
   );
 
   if (!response.ok) {
-    const err = await response.json();
+    const err = await response.json().catch(() => ({}));
     throw new Error(err?.error?.message || 'Failed to create calendar event');
   }
 

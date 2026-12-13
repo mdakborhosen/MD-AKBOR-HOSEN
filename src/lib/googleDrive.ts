@@ -1,4 +1,4 @@
-import { auth, signInWithGoogle, getCachedAccessToken, clearCachedAccessToken } from './googleCalendar';
+import { clearCachedAccessToken } from './googleCalendar';
 
 export interface DriveBackupFile {
   id: string;

@@ -367,7 +367,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
                 <span>{lang === 'bn' ? 'সাম্প্রতিক ম্যাচ অনুযায়ী পারফরম্যান্স' : 'Match-by-Match Runs & Strike Rate'}</span>
               </div>
               <div className="h-36 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                   <BarChart data={profile.matchChartData} margin={{ top: 6, right: 6, left: -18, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                     <XAxis dataKey="match" tick={{ fill: '#94a3b8', fontSize: 10 }} axisLine={false} tickLine={false} />

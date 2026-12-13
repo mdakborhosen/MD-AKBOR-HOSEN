@@ -415,7 +415,7 @@ export const WicketAnalysisModal: React.FC<WicketAnalysisModalProps> = ({
                     </span>
                   </div>
                   <div className="w-full h-64 min-h-[256px]">
-                    <ResponsiveContainer width="100%" height="100%">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                       <BarChart
                         data={rows}
                         margin={{ top: 10, right: 14, left: -12, bottom: 8 }}

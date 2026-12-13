@@ -6,7 +6,6 @@ import dotenv from "dotenv";
 import fs from "fs";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import { execSync } from "child_process";
 import axios from "axios";
 import * as cheerio from "cheerio";
 import { GoogleGenAI, Type, type FunctionDeclaration } from "@google/genai";
@@ -5017,7 +5016,7 @@ async function parseLiveCricketUrlCore(
         };
       }
       const resolveSubName = (rawField?: string) => {
-        const cleaned = cleanCrexName(rawField);
+        const cleaned = cleanCrexName(String(rawField || "").split(/[\/^]/)[0]);
         if (!cleaned) return "";
         if (/^sub$/i.test(cleaned)) return "(sub)";
         const looked = cleanCrexName(lookupPlayerName(cleaned));
@@ -5056,10 +5055,12 @@ async function parseLiveCricketUrlCore(
       } else if (outCode === "7") {
         if (p9Name && p8Name) wicketType = `c ${p9Name} b ${p8Name}`;
         else if (p8Name) wicketType = `c (wk) b ${p8Name}`;
+        else if (p9Name) wicketType = `c ${p9Name}`;
         else wicketType = "caught";
       } else if (outCode === "8") {
         if (p9Name && p8Name) wicketType = `st ${p9Name} b ${p8Name}`;
         else if (p8Name) wicketType = `st (wk) b ${p8Name}`;
+        else if (p9Name) wicketType = `st ${p9Name}`;
         else wicketType = "stumped";
       } else if (outCode === "9") {
         wicketType = p8Name ? `run out (mankad b ${p8Name})` : "run out (mankad)";
@@ -6324,11 +6325,10 @@ Return ONLY valid JSON without markdown fences.`
       });
 
       let response: any = null;
-      // gemini-3.1-flash-lite has ultra-high throughput and does not suffer from 503 demand spikes
       const candidateModels = [
-        "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash-lite",
+        "gemini-4-neon",
         "gemini-flash-latest",
       ];
       let lastGenError: any = null;
@@ -6508,13 +6508,17 @@ Return ONLY valid JSON without markdown fences.`
   // Search & Generate Match Link by Team vs Team, Date & Time (Crex for Cricket, Sofascore for Football)
   app.post("/api/search-match-link", async (req, res) => {
     try {
-      const { team1 = "", team2 = "", match = "", sport = "", dateTime = "", league = "", selection = "" } = req.body || {};
+      const { team1 = "", team2 = "", match = "", query = "", sport = "", dateTime = "", league = "", selection = "" } = req.body || {};
       const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
       let t1 = String(team1 || "").trim();
       let t2 = String(team2 || "").trim();
-      if ((!t1 || !t2) && match) {
-        const parts = String(match).split(/\s+(?:vs\.?|v\/s|v|-|–|—)\s+/i);
+      const rawMatchOrQuery = String(match || query || "")
+        .replace(/\b(?:crex|sofascore|espncricinfo|cricbuzz|flashscore|live\s*score|live\s*match|scorecard|cricket|football|soccer)\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if ((!t1 || !t2) && rawMatchOrQuery) {
+        const parts = rawMatchOrQuery.split(/\s+(?:vs\.?|v\/s|v|-|–|—)\s+/i);
         if (parts.length >= 2) {
           t1 = t1 || parts[0].trim();
           t2 = t2 || parts.slice(1).join(" ").trim();
@@ -6645,7 +6649,7 @@ Return ONLY valid JSON without markdown fences.`
       const matchedCrexUrl = matchCrexItem(t1, t2);
 
       // Determine sport: Cricket vs Football
-      const combinedContext = `${sport} ${league} ${selection} ${t1} ${t2} ${match}`.toLowerCase();
+      const combinedContext = `${sport} ${league} ${selection} ${t1} ${t2} ${match} ${query}`.toLowerCase();
       const hasFootballClubKeyword = /\b(?:spor|belediyespor|fc|cf|sc|fk|sk|fsk|united|city|real\s+madrid|barcelona|arsenal|chelsea|liverpool|bayern|juventus|milan|inter|psg|karagumruk|istanbulspor|somaspor|alanya|kars|fatsa|galatasaray|fenerbahce|besiktas)\b/i.test(combinedContext);
       const hasCricketKeyword = /\b(?:cricket|crex|t20|odi|test|ipl|bpl|psl|bbl|cpl|wcl|wicket|over|runs?|innings|champions|legends)\b/i.test(combinedContext);
       const isKnownCricketNation = (s: string) =>
@@ -6700,7 +6704,7 @@ Return ONLY valid JSON without markdown fences.`
       // Perform real web search for the two teams to get real Crex / Sofascore / Google results
       const customQuery = String(req.body?.query || "").trim();
       const siteHint = resolvedSport === "cricket" ? "crex" : "sofascore";
-      const defaultTeamQuery = t1 && t2 ? `${t1} vs ${t2} ${siteHint}` : (match ? `${match} ${siteHint}` : `live score ${siteHint}`);
+      const defaultTeamQuery = t1 && t2 ? `${t1} vs ${t2} ${siteHint}` : (rawMatchOrQuery ? `${rawMatchOrQuery} ${siteHint}` : `live score ${siteHint}`);
       const baseQuery = customQuery || defaultTeamQuery;
 
       const getSiteMeta = (urlStr: string, dom: string) => {
@@ -6971,6 +6975,14 @@ Return ONLY valid JSON without markdown fences.`
       const qTeam1 = String(req.query.team1 || "").trim();
       const qTeam2 = String(req.query.team2 || "").trim();
       const data = await parseLiveCricketUrl(rawUrl || "https://www.sofascore.com/football", qTeam1 || undefined, qTeam2 || undefined, "football");
+      const escHtml = (val: unknown) =>
+        String(val ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+
       const t1 = data?.team1 || qTeam1 || "Home";
       const t2 = data?.team2 || qTeam2 || "Away";
       const s1 = data?.footballScore1 ?? 0;
@@ -6985,8 +6997,8 @@ Return ONLY valid JSON without markdown fences.`
             .map(
               (g: any) =>
                 `<div style="display:flex;justify-content:space-between;padding:6px 10px;background:#1e222d;border-radius:8px;margin-bottom:5px;font-size:12px;">
-                  <span>⚽ <b>${g.player || "Goal"}</b> (${g.team === "team1" ? t1 : t2})</span>
-                  <span style="color:#4ade80;font-weight:700;">${g.minute || ""}</span>
+                  <span>⚽ <b>${escHtml(g.player || "Goal")}</b> (${escHtml(g.team === "team1" ? t1 : t2)})</span>
+                  <span style="color:#4ade80;font-weight:700;">${escHtml(g.minute || "")}</span>
                 </div>`
             )
             .join("")
@@ -6996,8 +7008,8 @@ Return ONLY valid JSON without markdown fences.`
             .map(
               (c: any) =>
                 `<div style="display:flex;justify-content:space-between;padding:5px 10px;background:#1e222d;border-radius:8px;margin-bottom:4px;font-size:11px;">
-                  <span>${c.type === "red" ? "🟥" : "🟨"} ${c.player || "Player"} (${c.team === "team1" ? t1 : t2})</span>
-                  <span style="color:#fbbf24;font-weight:700;">${c.minute || ""}</span>
+                  <span>${c.type === "red" ? "🟥" : "🟨"} ${escHtml(c.player || "Player")} (${escHtml(c.team === "team1" ? t1 : t2)})</span>
+                  <span style="color:#fbbf24;font-weight:700;">${escHtml(c.minute || "")}</span>
                 </div>`
             )
             .join("")
@@ -7009,7 +7021,7 @@ Return ONLY valid JSON without markdown fences.`
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${t1} vs ${t2} - Sofascore Live Match Center</title>
+  <title>${escHtml(t1)} vs ${escHtml(t2)} - Sofascore Live Match Center</title>
   <style>
     body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:#12151e; color:#f1f5f9; }
     .topbar { background:#374df5; padding:10px 14px; display:flex; align-items:center; justify-content:space-between; font-weight:800; font-size:14px; }
@@ -7023,16 +7035,16 @@ Return ONLY valid JSON without markdown fences.`
 <body>
   <div class="topbar">
     <span>⚽ Sofascore Match Center</span>
-    <span class="badge">${min}</span>
+    <span class="badge">${escHtml(min)}</span>
   </div>
   <div class="card">
-    <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">📍 ${venue}</div>
+    <div style="font-size:11px;color:#94a3b8;margin-bottom:6px;">📍 ${escHtml(venue)}</div>
     <div class="score-row">
-      <div class="team">${t1}</div>
-      <div class="score-box">${s1} - ${s2}</div>
-      <div class="team" style="text-align:right;">${t2}</div>
+      <div class="team">${escHtml(t1)}</div>
+      <div class="score-box">${escHtml(s1)} - ${escHtml(s2)}</div>
+      <div class="team" style="text-align:right;">${escHtml(t2)}</div>
     </div>
-    <div style="font-size:12px;color:#60a5fa;font-weight:600;text-align:center;margin-bottom:12px;">${statusText}</div>
+    <div style="font-size:12px;color:#60a5fa;font-weight:600;text-align:center;margin-bottom:12px;">${escHtml(statusText)}</div>
     <div style="border-top:1px solid #2a3040;padding-top:10px;">
       <div style="font-size:11px;color:#94a3b8;font-weight:700;margin-bottom:6px;text-transform:uppercase;">Match Incidents & Goals</div>
       ${goalsHtml}
@@ -8285,7 +8297,7 @@ Return ONLY valid JSON array with 2 objects matching:
   }
 ]`;
           const aiRes = await ai.models.generateContent({
-            model: "gemini-3.8-flash",
+            model: "gemini-4-hydrogen",
             contents: prompt,
             config: { responseMimeType: "application/json" }
           });
@@ -9029,7 +9041,7 @@ Rules:
 
         try {
           const response = await ai.models.generateContent({
-            model: "gemini-3-flash-preview",
+            model: "gemini-4-hydrogen",
             contents: userPrompt,
             config: {
               systemInstruction,
@@ -9275,14 +9287,56 @@ Rules:
     }
   });
 
-  // Safe handler for Service Worker and Web Manifest to prevent ENOENT crashes
+  // Detect dev vs production mode accurately before mounting static / SW handlers
+  const lifecycle = process.env.npm_lifecycle_event || "";
+  const isTsxRuntime =
+    lifecycle === "dev" ||
+    process.argv.some((a) => a.includes("tsx")) ||
+    process.execArgv.some((a) => a.includes("tsx"));
+  const isExplicitProduction =
+    process.env.NODE_ENV === "production" || lifecycle === "start";
+
+  const candidateDirs = [
+    path.join(process.cwd(), "dist"),
+    path.join(__dirname, "dist"),
+    path.resolve("dist")
+  ];
+  const distPath = candidateDirs.find(d => fs.existsSync(path.join(d, "index.html"))) || candidateDirs[0];
+  const distExists = fs.existsSync(path.join(distPath, "index.html"));
+
+  const isProduction = isExplicitProduction && !isTsxRuntime;
+  console.log(`[Server] Starting on port ${PORT} in ${isProduction ? "PRODUCTION (serving dist)" : "DEVELOPMENT (Vite middleware)"} mode`);
+
+  // Safe handler for Service Worker and Web Manifest to prevent ENOENT crashes & stale dev caching
   app.get(["/sw.js", "/registerSW.js", "/manifest.webmanifest"], (req, res) => {
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     const filename = path.basename(req.path);
-    const distFile = path.join(process.cwd(), "dist", filename);
+    const distFile = path.join(distPath, filename);
     const publicFile = path.join(process.cwd(), "public", filename);
 
-    if (fs.existsSync(distFile)) {
+    // Never serve built production SW precache manifests while running in development mode
+    if (!isProduction && filename === "sw.js") {
+      res.setHeader("Content-Type", "application/javascript");
+      return res.send(`// Development no-op Service Worker (clears stale precaches)
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const names = await caches.keys();
+      await Promise.all(names.map((n) => caches.delete(n)));
+      await self.registration.unregister();
+    } catch {}
+    await self.clients.claim();
+  })());
+});
+`);
+    }
+    if (!isProduction && filename === "registerSW.js") {
+      res.setHeader("Content-Type", "application/javascript");
+      return res.send(`// Development mode: Service Worker registration disabled\n`);
+    }
+
+    if (isProduction && fs.existsSync(distFile)) {
       return res.sendFile(distFile);
     }
     if (fs.existsSync(publicFile)) {
@@ -9307,26 +9361,6 @@ self.addEventListener('activate', () => self.clients.claim());
     return res.status(404).end();
   });
 
-  // Detect dev vs production mode accurately
-  const lifecycle = process.env.npm_lifecycle_event || "";
-  const isTsxRuntime =
-    lifecycle === "dev" ||
-    process.argv.some((a) => a.includes("tsx")) ||
-    process.execArgv.some((a) => a.includes("tsx"));
-  const isExplicitProduction =
-    process.env.NODE_ENV === "production" || lifecycle === "start";
-
-  const candidateDirs = [
-    path.join(process.cwd(), "dist"),
-    path.join(__dirname, "dist"),
-    path.resolve("dist")
-  ];
-  const distPath = candidateDirs.find(d => fs.existsSync(path.join(d, "index.html"))) || candidateDirs[0];
-  const distExists = fs.existsSync(path.join(distPath, "index.html"));
-
-  const isProduction = isExplicitProduction && !isTsxRuntime;
-  console.log(`[Server] Starting on port ${PORT} in ${isProduction ? "PRODUCTION (serving dist)" : "DEVELOPMENT (Vite middleware)"} mode`);
-
   let viteMiddleware: any = null;
   app.use((req, res, next) => {
     if (viteMiddleware) {
@@ -9335,10 +9369,10 @@ self.addEventListener('activate', () => self.clients.claim());
     next();
   });
 
-  if (distExists) {
+  if (isProduction && distExists) {
     app.use(express.static(distPath, {
-      index: isProduction ? "index.html" : false,
-      maxAge: isProduction ? "1d" : 0,
+      index: "index.html",
+      maxAge: "1d",
       setHeaders: (res, filePath) => {
         if (filePath.endsWith(".html")) {
           res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -9347,7 +9381,7 @@ self.addEventListener('activate', () => self.clients.claim());
     }));
   }
 
-  app.get("*", (req, res, next) => {
+  app.get("*", (_req, res, next) => {
     if (viteMiddleware) {
       return next();
     }

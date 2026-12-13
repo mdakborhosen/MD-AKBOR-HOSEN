@@ -496,7 +496,7 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
       <Card ref={chartRef} className="p-3 sm:p-5 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 shadow-md rounded-2xl relative">
         <div className="h-[280px] sm:h-[350px] w-full">
           {chartMode === 'runrate' && (
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <AreaChart data={overData} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
                 <defs>
                   <linearGradient id="crrGradient" x1="0" y1="0" x2="0" y2="1">
@@ -520,7 +520,7 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
                   stroke="#64748b" 
                   fontSize={11} 
                   tickLine={false}
-                  domain={[0, (dataMax: number) => Math.max(12, Math.ceil(dataMax + 2))]}
+                  domain={[0, (dataMax: number) => Math.max(12, Math.ceil(Number.isFinite(dataMax) ? dataMax + 2 : 12))]}
                   tickFormatter={(val) => `${val}`}
                 />
                 <Tooltip content={<CustomRunRateTooltip lang={lang} target={target} />} />
@@ -585,7 +585,7 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
           )}
 
           {chartMode === 'worm' && (
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <LineChart data={overData} margin={{ top: 10, right: 15, left: -10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
                 <XAxis 
@@ -599,7 +599,7 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
                   stroke="#64748b" 
                   fontSize={11} 
                   tickLine={false}
-                  domain={[0, (dataMax: number) => Math.max(target || 180, Math.ceil(dataMax + 10))]}
+                  domain={[0, (dataMax: number) => Math.max(target || 180, Math.ceil(Number.isFinite(dataMax) ? dataMax + 10 : 180))]}
                 />
                 <Tooltip content={<CustomWormTooltip lang={lang} target={target} />} />
 
@@ -644,7 +644,7 @@ export const RunRateAnalysis: React.FC<RunRateAnalysisProps> = ({
           )}
 
           {chartMode === 'manhattan' && (
-            <ResponsiveContainer width="100%" height="100%">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
               <BarChart data={overData.filter(d => d.runsInOver > 0 || d.over <= totalCompletedOvers + 1)} margin={{ top: 10, right: 15, left: -15, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
                 <XAxis 

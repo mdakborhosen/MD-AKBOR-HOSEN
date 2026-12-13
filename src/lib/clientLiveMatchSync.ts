@@ -543,7 +543,7 @@ export function parseClientCricketHtml(
           return { pId, name, isRaw, runs, balls, fours, sixes, isOut: false, yetToBat: false, wicketType: 'not out' };
         }
         const resolveSubClient = (rawField?: string) => {
-          const cleaned = cleanNameClient(rawField);
+          const cleaned = cleanNameClient(String(rawField || '').split(/[\/^]/)[0]);
           if (!cleaned) return '';
           if (/^sub$/i.test(cleaned)) return '(sub)';
           const looked = cleanNameClient(lookupPlayerName(cleaned));
@@ -577,10 +577,12 @@ export function parseClientCricketHtml(
         } else if (outCode === '7') {
           if (p9Name && p8Name) wicketType = `c ${p9Name} b ${p8Name}`;
           else if (p8Name) wicketType = `c (wk) b ${p8Name}`;
+          else if (p9Name) wicketType = `c ${p9Name}`;
           else wicketType = 'caught';
         } else if (outCode === '8') {
           if (p9Name && p8Name) wicketType = `st ${p9Name} b ${p8Name}`;
           else if (p8Name) wicketType = `st (wk) b ${p8Name}`;
+          else if (p9Name) wicketType = `st ${p9Name}`;
           else wicketType = 'stumped';
         } else if (outCode === '9') {
           wicketType = p8Name ? `run out (mankad b ${p8Name})` : 'run out (mankad)';
@@ -768,6 +770,74 @@ export function parseClientCricketHtml(
         }
         if (sv3?.p2f || sv3?.player_full_name2 || sv3?.pname2) {
           syncBatterFromSv3(sv3.p2f, sv3.player_full_name2 || sv3.pname2, sv3.run2 ?? sv3.r2, sv3.ball2 ?? sv3.b2, sv3.four2 ?? sv3.f2, sv3.six2 ?? sv3.s2, compactPair.half2);
+        }
+
+        const sv3BowlerFallback = cleanNameClient(
+          sv3?.bowler_full_name || sv3?.bname || (sv3?.b ? lookupPlayerName(String(sv3.b).split('.')[0]) : '')
+        );
+        const buildSv3FallbackWicketClient = (methodStr?: string) => {
+          const mLow = String(methodStr || '').trim().toLowerCase();
+          if (!mLow) return 'out';
+          if (sv3BowlerFallback) {
+            if (mLow === 'bowled') return `b ${sv3BowlerFallback}`;
+            if (mLow === 'lbw') return `lbw b ${sv3BowlerFallback}`;
+            if (mLow === 'caught & bowled') return `c & b ${sv3BowlerFallback}`;
+            if (mLow === 'caught') return `caught b ${sv3BowlerFallback}`;
+            if (mLow === 'stumped') return `st (wk) b ${sv3BowlerFallback}`;
+            if (mLow === 'hit wicket') return `hit wicket b ${sv3BowlerFallback}`;
+          }
+          return mLow;
+        };
+
+        const sv3OnCreaseNameSet = new Set(
+          [
+            cleanNameClient(lookupPlayerName(sv3?.p1f || '') || String(sv3?.player_full_name1 || sv3?.pname1 || '')),
+            cleanNameClient(lookupPlayerName(sv3?.p2f || '') || String(sv3?.player_full_name2 || sv3?.pname2 || '')),
+          ]
+            .map((n) => n.toLowerCase())
+            .filter(Boolean)
+        );
+        const isBatterOnCreaseClient = (bObj: any) => {
+          const idMatch = bObj.pId && onCreaseIds.includes(bObj.pId);
+          const nameMatch = bObj.name && sv3OnCreaseNameSet.has(cleanNameClient(bObj.name).toLowerCase());
+          return Boolean(idMatch || nameMatch);
+        };
+
+        const lwIdClient = typeof sv3?.lwfkey === 'string' ? sv3.lwfkey.replace(/^p_/, '').trim() : '';
+        const lwNameNormClient = cleanNameClient(lastWicketBatter).toLowerCase();
+        if (lwIdClient || lwNameNormClient) {
+          for (let bi = 0; bi < activeInn.decodedBat.length; bi++) {
+            const bObj = activeInn.decodedBat[bi];
+            const matchesLw = (lwIdClient && bObj.pId === lwIdClient) || (lwNameNormClient && cleanNameClient(bObj.name).toLowerCase() === lwNameNormClient);
+            if (matchesLw && !bObj.isOut && !isBatterOnCreaseClient(bObj)) {
+              activeInn.decodedBat[bi] = {
+                ...bObj,
+                isOut: true,
+                yetToBat: false,
+                wicketType: (bObj.wicketType && bObj.wicketType !== 'not out' && bObj.wicketType !== 'out')
+                  ? bObj.wicketType
+                  : buildSv3FallbackWicketClient(lastWicketMethod),
+              };
+            }
+          }
+        }
+
+        let curOutCountClient = activeInn.decodedBat.filter((bObj: any) => bObj.isOut).length;
+        if (activeInn.innW > curOutCountClient && (onCreaseIds.length > 0 || sv3OnCreaseNameSet.size > 0)) {
+          for (let bi = 0; bi < activeInn.decodedBat.length && curOutCountClient < activeInn.innW; bi++) {
+            const bObj = activeInn.decodedBat[bi];
+            if (!bObj.yetToBat && !bObj.isOut && !isBatterOnCreaseClient(bObj)) {
+              activeInn.decodedBat[bi] = {
+                ...bObj,
+                isOut: true,
+                yetToBat: false,
+                wicketType: (bObj.wicketType && bObj.wicketType !== 'not out' && bObj.wicketType !== 'out')
+                  ? bObj.wicketType
+                  : buildSv3FallbackWicketClient(lastWicketMethod),
+              };
+              curOutCountClient++;
+            }
+          }
         }
 
         const upsertSv3Bw = (nameRaw: any, bwrRaw: any, ovRaw: any, ecoRaw: any, idRaw?: any) => {

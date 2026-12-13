@@ -1070,7 +1070,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5 sm:gap-2">
               {[
                 { batter: panelStrikerBatter, slot: panelStrikerSlot, idx: panelStrikerIdx, isStrike: true },
                 { batter: panelNonStrikerBatter, slot: panelNonStrikerSlot, idx: panelNonStrikerIdx, isStrike: false }
@@ -1079,30 +1079,30 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                   layout
                   key={`crease-b-${batter?.name || slot}-${isStrike ? 'striker' : 'nonstriker'}`}
                   onClick={() => typeof idx === 'number' && onSelectBatter(slot, idx)}
-                  className={`p-2.5 rounded-xl border transition-all ${typeof idx === 'number' ? 'cursor-pointer' : 'opacity-65'} flex items-center justify-between gap-2 ${
+                  className={`p-2 sm:p-2.5 rounded-xl border transition-all ${typeof idx === 'number' ? 'cursor-pointer' : 'opacity-65'} flex flex-col justify-between gap-1 min-w-0 ${
                     isStrike
                       ? 'bg-emerald-500/15 border-emerald-400/50 text-white shadow-sm'
                       : 'bg-slate-900/90 border-white/10 text-slate-200 hover:border-white/20'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1">
-                      <span className="text-xs font-black truncate">
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-0.5 min-w-0">
+                      <span className="text-[11px] sm:text-xs font-black truncate">
                         {batter
                           ? (String(batter.name || '').replace(/\*+$/, '').trim() || (lang === 'bn' ? `ব্যাটার ${slot}` : `Batter ${slot}`))
                           : (lang === 'bn' ? 'অপেক্ষমাণ' : 'Next Batter')}
                       </span>
                       {batter && isStrike && (
-                        <span className="text-emerald-400 font-black text-xs">*</span>
+                        <span className="text-emerald-400 font-black text-xs shrink-0">*</span>
                       )}
                     </div>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      4s: {batter?.fours ?? 0} • 6s: {batter?.sixes ?? 0} • SR: {batter && batter.balls > 0 ? ((batter.runs / batter.balls) * 100).toFixed(0) : '0'}
-                    </span>
+                    <div className="text-right shrink-0 font-mono leading-none whitespace-nowrap">
+                      <span className="text-sm sm:text-lg font-black text-emerald-300">{batter?.runs ?? 0}</span>
+                      <span className="text-[10px] sm:text-[11px] text-slate-400 ml-0.5">({batter?.balls ?? 0})</span>
+                    </div>
                   </div>
-                  <div className="text-right shrink-0 font-mono">
-                    <span className="text-base sm:text-lg font-black text-emerald-300">{batter?.runs ?? 0}</span>
-                    <span className="text-[11px] text-slate-400 ml-0.5">({batter?.balls ?? 0})</span>
+                  <div className="text-[9.5px] sm:text-[10px] text-slate-400 font-mono whitespace-nowrap truncate">
+                    4s: {batter?.fours ?? 0} • 6s: {batter?.sixes ?? 0} • SR: {batter && batter.balls > 0 ? ((batter.runs / batter.balls) * 100).toFixed(0) : '0'}
                   </div>
                 </motion.div>
               ))}
@@ -1111,20 +1111,20 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
         )}
 
         {/* Expandable Players Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+        <div className="w-full overflow-x-auto">
+          <table className="w-full text-left border-collapse table-fixed sm:table-auto">
             <thead>
-              <tr className="bg-slate-900/90 text-[10px] uppercase font-black tracking-wider text-slate-400 border-b border-white/5">
-                <th className="py-2 pl-3 pr-2">{lang === 'bn' ? 'প্লেয়ার' : 'Player'}</th>
-                <th className="py-2 px-1.5 text-center">{lang === 'bn' ? 'রান' : 'R'}</th>
-                <th className="py-2 px-1.5 text-center">{lang === 'bn' ? 'বল' : 'B'}</th>
-                <th className="py-2 px-1.5 text-center">4s</th>
-                <th className="py-2 px-1.5 text-center">6s</th>
-                <th className="py-2 px-1.5 text-center">SR</th>
-                <th className="py-2 pl-1.5 pr-3 text-right">{lang === 'bn' ? 'বিস্তারিত' : 'Info'}</th>
+              <tr className="bg-slate-900/90 text-[9px] sm:text-[10px] uppercase font-black tracking-wide sm:tracking-wider text-slate-400 border-b border-white/5">
+                <th className="py-2 pl-2 pr-1 sm:pl-3 sm:pr-2">{lang === 'bn' ? 'প্লেয়ার' : 'Player'}</th>
+                <th className="py-2 px-0.5 sm:px-1.5 w-[24px] sm:w-auto text-center">{lang === 'bn' ? 'রান' : 'R'}</th>
+                <th className="py-2 px-0.5 sm:px-1.5 w-[24px] sm:w-auto text-center">{lang === 'bn' ? 'বল' : 'B'}</th>
+                <th className="py-2 px-0.5 sm:px-1.5 w-[20px] sm:w-auto text-center">4s</th>
+                <th className="py-2 px-0.5 sm:px-1.5 w-[20px] sm:w-auto text-center">6s</th>
+                <th className="py-2 px-0.5 sm:px-1.5 w-[34px] sm:w-auto text-center">SR</th>
+                <th className="py-2 pl-0.5 pr-1.5 sm:pl-1.5 sm:pr-3 w-[64px] sm:w-auto text-right">{lang === 'bn' ? 'বিস্তারিত' : 'Info'}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/5 text-xs">
+            <tbody className="divide-y divide-white/5 text-[11px] sm:text-xs">
               {players.map((p, idx) => {
                 if (isUnmappedShortCode(p)) return null;
                 const visibleOrder = players.slice(0, idx).filter(x => !isUnmappedShortCode(x)).length + 1;
@@ -1150,11 +1150,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                           : 'hover:bg-white/5 text-slate-200'
                       }`}
                     >
-                      <td className="py-2.5 pl-3 pr-2 font-bold">
-                        <div className="flex flex-col gap-0.5">
-                          <div className="flex items-center gap-1.5">
+                      <td className="py-2 sm:py-2.5 pl-2 pr-1 sm:pl-3 sm:pr-2 font-bold min-w-0">
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
                             <span className="text-[9px] font-mono text-slate-500 w-3.5 shrink-0">{visibleOrder}.</span>
-                            <span className="truncate">{cleanDispName}</span>
+                            <span className="leading-tight break-words sm:truncate min-w-0">{cleanDispName}</span>
                             {onOpenPlayerProfile && (
                               <button
                                 type="button"
@@ -1165,11 +1165,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                                 className="p-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/35 text-indigo-300 border border-indigo-400/30 cursor-pointer shrink-0 transition-colors"
                                 title={lang === 'bn' ? 'প্লেয়ার প্রোফাইল দেখুন' : 'View Player Profile'}
                               >
-                                <User size={10} />
+                                <User size={9} />
                               </button>
                             )}
                             {isOnStrike && (
-                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-[9px] font-black shrink-0">
+                              <span className="px-1 sm:px-1.5 py-0.2 rounded bg-emerald-500/25 border border-emerald-400/50 text-emerald-300 text-[9px] font-black shrink-0">
                                 *
                               </span>
                             )}
@@ -1181,36 +1181,38 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                             )}
                           </div>
                           {p.isOut && dismInfo && (
-                            <span className="text-[10px] font-normal text-rose-300/90 pl-5 whitespace-normal break-words leading-snug">
+                            <span className="text-[9.5px] sm:text-[10px] font-normal text-rose-300/90 pl-4 sm:pl-5 whitespace-normal break-words leading-snug">
                               {dismInfo.detail || dismInfo.badge}
                             </span>
                           )}
                         </div>
                       </td>
-                      <td className="py-2.5 px-1.5 text-center font-mono font-black text-white">{isEffectivelyYetToBat ? '-' : p.runs}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-slate-400">{isEffectivelyYetToBat ? '-' : p.balls}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-amber-300">{isEffectivelyYetToBat ? '-' : p.fours}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-purple-300">{isEffectivelyYetToBat ? '-' : p.sixes}</td>
-                      <td className="py-2.5 px-1.5 text-center font-mono text-cyan-300 text-[11px]">{isEffectivelyYetToBat ? '-' : srVal}</td>
-                      <td className="py-2.5 pl-1.5 pr-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
+                      <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono font-black text-white tabular-nums whitespace-nowrap">{isEffectivelyYetToBat ? '-' : p.runs}</td>
+                      <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono text-slate-400 tabular-nums whitespace-nowrap">{isEffectivelyYetToBat ? '-' : p.balls}</td>
+                      <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono text-amber-300 tabular-nums whitespace-nowrap">{isEffectivelyYetToBat ? '-' : p.fours}</td>
+                      <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono text-purple-300 tabular-nums whitespace-nowrap">{isEffectivelyYetToBat ? '-' : p.sixes}</td>
+                      <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono text-cyan-300 text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap">{isEffectivelyYetToBat ? '-' : srVal}</td>
+                      <td className="py-2 sm:py-2.5 pl-0.5 pr-1.5 sm:pl-1.5 sm:pr-3 text-right">
+                        <div className="inline-flex items-center justify-end gap-0.5 sm:gap-1.5 max-w-full">
                           {p.isOut ? (
-                            <span className="px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[9px] font-black uppercase whitespace-nowrap">
+                            <span className="px-1 sm:px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[8px] sm:text-[9px] font-black uppercase whitespace-nowrap">
                               {dismInfo?.badge || (lang === 'bn' ? 'আউট' : 'Out')}
                             </span>
                           ) : !isEffectivelyYetToBat ? (
-                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] font-black uppercase whitespace-nowrap">
-                              {lang === 'bn' ? 'নট আউট' : 'Not Out'}
+                            <span className="px-1 sm:px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[8px] sm:text-[9px] font-black uppercase whitespace-nowrap">
+                              <span className="sm:hidden">{lang === 'bn' ? 'নট' : 'NO'}</span>
+                              <span className="hidden sm:inline">{lang === 'bn' ? 'নট আউট' : 'Not Out'}</span>
                             </span>
                           ) : (
-                            <span className="px-1.5 py-0.5 rounded-full bg-white/5 text-slate-400 text-[9px] font-bold whitespace-nowrap">
-                              {lang === 'bn' ? 'অপেক্ষমাণ' : 'Yet to Bat'}
+                            <span className="px-1 sm:px-1.5 py-0.5 rounded-full bg-white/5 text-slate-400 text-[8px] sm:text-[9px] font-bold whitespace-nowrap">
+                              <span className="sm:hidden">{lang === 'bn' ? 'বাকি' : 'YTB'}</span>
+                              <span className="hidden sm:inline">{lang === 'bn' ? 'অপেক্ষমাণ' : 'Yet to Bat'}</span>
                             </span>
                           )}
                           {isRowExpanded ? (
-                            <ChevronUp size={13} className="text-emerald-400 shrink-0" />
+                            <ChevronUp size={12} className="text-emerald-400 shrink-0" />
                           ) : (
-                            <ChevronDown size={13} className="text-slate-400 shrink-0" />
+                            <ChevronDown size={12} className="text-slate-400 shrink-0" />
                           )}
                         </div>
                       </td>
@@ -1219,7 +1221,12 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                     {/* Per-Player Expandable Details & Quick Edit Dropdown */}
                     <AnimatePresence>
                       {isRowExpanded && (
-                        <tr>
+                        <motion.tr
+                          key={`${pKey}-expanded`}
+                          initial={{ opacity: 0 }}
+                          animate={{ opacity: 1 }}
+                          exit={{ opacity: 0 }}
+                        >
                           <td colSpan={7} className="p-0 bg-slate-900/95 border-b border-emerald-500/20">
                             <motion.div
                               initial={{ height: 0, opacity: 0 }}
@@ -1494,7 +1501,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                               </div>
                             </motion.div>
                           </td>
-                        </tr>
+                        </motion.tr>
                       )}
                     </AnimatePresence>
                   </React.Fragment>
@@ -1503,11 +1510,11 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
             </tbody>
             {!isYetToBat && (
               <tfoot>
-                <tr className="bg-slate-900/95 border-t border-emerald-500/20 text-xs font-black">
-                  <td className="py-2 pl-3 pr-2 text-emerald-300 uppercase tracking-wider text-[10px]">
+                <tr className="bg-slate-900/95 border-t border-emerald-500/20 text-[11px] sm:text-xs font-black">
+                  <td className="py-2 pl-2 pr-1 sm:pl-3 sm:pr-2 text-emerald-300 uppercase tracking-wider text-[10px]">
                     {lang === 'bn' ? 'মোট স্কোর' : 'Total'}
                   </td>
-                  <td colSpan={6} className="py-2 pl-2 pr-3 text-right font-mono text-white">
+                  <td colSpan={6} className="py-2 pl-1 pr-2 sm:pl-2 sm:pr-3 text-right font-mono text-white">
                     {teamDisplayScore}
                   </td>
                 </tr>
@@ -1603,19 +1610,19 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                   </motion.div>
                 )}
               </AnimatePresence>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+              <div className="w-full overflow-x-auto">
+                <table className="w-full text-left border-collapse table-fixed sm:table-auto">
                   <thead>
-                    <tr className="bg-slate-900/90 text-[10px] font-black uppercase tracking-wider text-slate-400 border-b border-white/10">
-                      <th className="py-2 pl-3 pr-2">{lang === 'bn' ? 'বোলার' : 'Bowler'}</th>
-                      <th className="py-2 px-1.5 text-center">O</th>
-                      <th className="py-2 px-1.5 text-center">M</th>
-                      <th className="py-2 px-1.5 text-center">R</th>
-                      <th className="py-2 px-1.5 text-center">W</th>
-                      <th className="py-2 pl-1.5 pr-3 text-right">ECON</th>
+                    <tr className="bg-slate-900/90 text-[9px] sm:text-[10px] font-black uppercase tracking-wide sm:tracking-wider text-slate-400 border-b border-white/10">
+                      <th className="py-2 pl-2 pr-1 sm:pl-3 sm:pr-2">{lang === 'bn' ? 'বোলার' : 'Bowler'}</th>
+                      <th className="py-2 px-0.5 sm:px-1.5 w-[32px] sm:w-auto text-center">O</th>
+                      <th className="py-2 px-0.5 sm:px-1.5 w-[22px] sm:w-auto text-center">M</th>
+                      <th className="py-2 px-0.5 sm:px-1.5 w-[28px] sm:w-auto text-center">R</th>
+                      <th className="py-2 px-0.5 sm:px-1.5 w-[26px] sm:w-auto text-center">W</th>
+                      <th className="py-2 pl-0.5 pr-2 sm:pl-1.5 sm:pr-3 w-[44px] sm:w-auto text-right">ECON</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/5 text-xs">
+                  <tbody className="divide-y divide-white/5 text-[11px] sm:text-xs">
                     {inningsBowlers.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="py-4 px-3 text-center text-[11px] font-bold text-slate-400">
@@ -1638,15 +1645,15 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                               : 'hover:bg-white/5 text-slate-200'
                           }`}
                         >
-                          <td className="py-2.5 pl-3 pr-2 font-bold">
-                            <div className="flex items-center gap-1.5">
+                          <td className="py-2 sm:py-2.5 pl-2 pr-1 sm:pl-3 sm:pr-2 font-bold min-w-0">
+                            <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
                               <span className="text-[9px] font-mono text-slate-500 w-3.5 shrink-0">{bIdx + 1}.</span>
-                              <span className="truncate">{bw.name}</span>
+                              <span className="truncate min-w-0">{bw.name}</span>
                               {onOpenPlayerProfile && (
-                                <User size={10} className="text-cyan-400/80 shrink-0" />
+                                <User size={9} className="text-cyan-400/80 shrink-0" />
                               )}
                               {isActiveBowler ? (
-                                <span className="px-1.5 py-0.2 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-300 text-[8px] font-black uppercase shrink-0">
+                                <span className="px-1 sm:px-1.5 py-0.2 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-300 text-[8px] font-black uppercase shrink-0">
                                   BOWL
                                 </span>
                               ) : (isCurrentlyBatting && !isFinished && (
@@ -1656,7 +1663,7 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                                     e.stopPropagation();
                                     handleSelectActiveBowler(teamNum, bw);
                                   }}
-                                  className="px-1.5 py-0.2 rounded bg-white/10 hover:bg-cyan-500/25 border border-white/15 hover:border-cyan-400/50 text-slate-300 hover:text-cyan-200 text-[8px] font-bold uppercase cursor-pointer shrink-0 transition-colors"
+                                  className="px-1 sm:px-1.5 py-0.2 rounded bg-white/10 hover:bg-cyan-500/25 border border-white/15 hover:border-cyan-400/50 text-slate-300 hover:text-cyan-200 text-[8px] font-bold uppercase cursor-pointer shrink-0 transition-colors"
                                   title={lang === 'bn' ? 'এই বোলারকে সক্রিয় করুন' : 'Set as active bowler'}
                                 >
                                   {lang === 'bn' ? 'বোলিং' : 'Bowl'}
@@ -1664,19 +1671,19 @@ export const CricketMatchArena: React.FC<CricketMatchArenaProps> = ({
                               ))}
                             </div>
                           </td>
-                          <td className="py-2.5 px-1.5 text-center font-mono text-slate-300">{bw.overs || '0.0'}</td>
-                          <td className="py-2.5 px-1.5 text-center font-mono text-slate-400">{bw.maidens ?? 0}</td>
-                          <td className="py-2.5 px-1.5 text-center font-mono font-bold text-white">{bw.runs ?? 0}</td>
-                          <td className="py-2.5 px-1.5 text-center font-mono font-black">
+                          <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono text-slate-300 tabular-nums whitespace-nowrap">{bw.overs || '0.0'}</td>
+                          <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono text-slate-400 tabular-nums whitespace-nowrap">{bw.maidens ?? 0}</td>
+                          <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono font-bold text-white tabular-nums whitespace-nowrap">{bw.runs ?? 0}</td>
+                          <td className="py-2 sm:py-2.5 px-0.5 sm:px-1.5 text-center font-mono font-black tabular-nums whitespace-nowrap">
                             {(bw.wickets ?? 0) > 0 ? (
-                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300">
+                              <span className="px-1 sm:px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300">
                                 {bw.wickets}
                               </span>
                             ) : (
                               <span className="text-slate-400">0</span>
                             )}
                           </td>
-                          <td className="py-2.5 pl-1.5 pr-3 text-right font-mono text-amber-300 text-[11px]">
+                          <td className="py-2 sm:py-2.5 pl-0.5 pr-2 sm:pl-1.5 sm:pr-3 text-right font-mono text-amber-300 text-[10px] sm:text-[11px] tabular-nums whitespace-nowrap">
                             {bw.economy || '0.00'}
                           </td>
                         </tr>

@@ -226,12 +226,18 @@ export async function parseLiveCricketUrlEdge(
       const post = postKey ? state[postKey] : null;
 
       if (meta) {
-        team1 = meta.team1 || meta.team1?.name || meta.team1Name || team1;
-        team2 = meta.team2 || meta.team2?.name || meta.team2Name || team2;
+        const metaT1 = typeof meta.team1 === 'string' ? meta.team1 : (meta.team1?.name || meta.team1Name);
+        const metaT2 = typeof meta.team2 === 'string' ? meta.team2 : (meta.team2?.name || meta.team2Name);
+        if (metaT1) team1 = String(metaT1);
+        if (metaT2) team2 = String(metaT2);
         if (meta.t) {
-          matchStartTimeIso = meta.t;
-          const d = new Date(meta.t);
+          const rawT = meta.t;
+          const numericT = /^\d{10,13}$/.test(String(rawT))
+            ? Number(rawT) * (String(rawT).length === 10 ? 1000 : 1)
+            : rawT;
+          const d = new Date(numericT);
           if (!isNaN(d.getTime())) {
+            matchStartTimeIso = d.toISOString();
             matchStartTime = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) + ', ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
           }
         }

@@ -286,7 +286,7 @@ export const GoogleCalendarModal: React.FC<GoogleCalendarModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <AnimatePresence>
+    <>
       <div className="fixed inset-0 z-[120] bg-[#0b101b] flex flex-col overflow-hidden">
         <motion.div
           initial={{ opacity: 0 }}
@@ -698,36 +698,45 @@ export const GoogleCalendarModal: React.FC<GoogleCalendarModalProps> = ({
       )}
 
       {/* Mandatory User Confirmation Dialog for Bulk Sync */}
-      {confirmSyncAll && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4">
+      <AnimatePresence>
+        {confirmSyncAll && (
           <motion.div
-            initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-card border border-border p-6 rounded-2xl max-w-md w-full shadow-2xl space-y-4"
+            key="confirm-bulk-sync"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-xs p-4"
           >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
-                <CalendarCheck className="w-5 h-5" />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.9 }}
+              className="bg-card border border-border p-6 rounded-2xl max-w-md w-full shadow-2xl space-y-4"
+            >
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                  <CalendarCheck className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-foreground">Bulk Sync Fixtures</h3>
+                  <p className="text-xs text-muted-foreground">
+                    This will create {schedules.length} match event(s) in your primary Google Calendar. Do you wish to proceed?
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-foreground">Bulk Sync Fixtures</h3>
-                <p className="text-xs text-muted-foreground">
-                  This will create {schedules.length} match event(s) in your primary Google Calendar. Do you wish to proceed?
-                </p>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" size="sm" onClick={() => setConfirmSyncAll(false)} className="text-xs">
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={handleBulkSyncAll} className="text-xs gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Confirm Bulk Sync
+                </Button>
               </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={() => setConfirmSyncAll(false)} className="text-xs">
-                Cancel
-              </Button>
-              <Button size="sm" onClick={handleBulkSyncAll} className="text-xs gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" />
-                Confirm Bulk Sync
-              </Button>
-            </div>
+            </motion.div>
           </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+        )}
+      </AnimatePresence>
+    </>
   );
 };

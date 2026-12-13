@@ -8174,22 +8174,32 @@ export default function App() {
   const handleRestoreState = useCallback((restored: CricketAppStateBackup) => {
     if (Array.isArray(restored.matches) && restored.matches.length > 0) {
       setMatches(restored.matches);
-      localStorage.setItem(STORAGE_KEY_MATCHES, JSON.stringify(restored.matches));
+      try {
+        localStorage.setItem(STORAGE_KEY_MATCHES, JSON.stringify(restored.matches));
+      } catch {}
       const nextCurrentId = restored.currentMatchId || restored.matches[0].id;
       setCurrentMatchId(nextCurrentId);
-      localStorage.setItem(STORAGE_KEY_CURRENT_ID, nextCurrentId);
+      try {
+        localStorage.setItem(STORAGE_KEY_CURRENT_ID, nextCurrentId);
+      } catch {}
     }
     if (Array.isArray(restored.schedule)) {
       setSchedule(restored.schedule);
-      localStorage.setItem('cricket-schedule', JSON.stringify(restored.schedule));
+      try {
+        localStorage.setItem('cricket-schedule', JSON.stringify(restored.schedule));
+      } catch {}
     }
     if (Array.isArray(restored.tournaments)) {
       setTournaments(restored.tournaments);
-      localStorage.setItem('cricket-tournaments', JSON.stringify(restored.tournaments));
+      try {
+        localStorage.setItem('cricket-tournaments', JSON.stringify(restored.tournaments));
+      } catch {}
     }
     if (restored.displayConfigs) {
       setDisplayConfigs(restored.displayConfigs);
-      localStorage.setItem(STORAGE_KEY_DISPLAY_CONFIGS, JSON.stringify(restored.displayConfigs));
+      try {
+        localStorage.setItem(STORAGE_KEY_DISPLAY_CONFIGS, JSON.stringify(restored.displayConfigs));
+      } catch {}
     }
     if (Array.isArray(restored.savedSlipCards) && restored.savedSlipCards.length > 0) {
       setSavedSlipCards(restored.savedSlipCards);
@@ -8203,7 +8213,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('cricket-schedule', JSON.stringify(schedule));
+    try {
+      localStorage.setItem('cricket-schedule', JSON.stringify(schedule));
+    } catch {}
   }, [schedule]);
 
   const [tournaments, setTournaments] = useState<TournamentFolder[]>(() => {
@@ -14271,8 +14283,8 @@ export default function App() {
                 )}
               </AnimatePresence>
         {activeSubPage === 'scorer' && (
-        <AnimatePresence>
           <motion.div
+            key="scorer-header-bar"
             initial={{ y: -50, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
             className={cn("z-[110] w-full mb-1", matchLineupView === 'lineup' ? "sticky top-0" : "relative")}
@@ -16655,7 +16667,6 @@ export default function App() {
                 )}
               </div>
             </motion.div>
-        </AnimatePresence>
         )}
 
         {activeSubPage === 'scorer' && matchLineupView === 'lineup' && (

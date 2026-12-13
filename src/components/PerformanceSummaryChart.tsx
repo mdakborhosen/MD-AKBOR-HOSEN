@@ -240,7 +240,7 @@ export const PerformanceSummaryChart: React.FC<PerformanceSummaryChartProps> = (
           ) : (
             <>
               <div className="h-52 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                   <BarChart data={topBatters} margin={{ top: 10, right: 10, left: -12, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                     <XAxis
@@ -316,7 +316,7 @@ export const PerformanceSummaryChart: React.FC<PerformanceSummaryChartProps> = (
           ) : (
             <>
               <div className="h-52 w-full">
-                <ResponsiveContainer width="100%" height="100%">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
                   <BarChart data={topBowlers} margin={{ top: 10, right: 10, left: -12, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                     <XAxis
